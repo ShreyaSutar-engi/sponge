@@ -565,9 +565,9 @@ function glitterTile() {
   if (_glit) return _glit;
   const c = document.createElement('canvas'); c.width = c.height = 96; const g = c.getContext('2d');
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (let i = 0; i < 520; i++) {
-    const x = rnd() * 96, y = rnd() * 96, r = rnd(), a = .25 + rnd() * .75;
-    g.fillStyle = r < .5 ? `rgba(255,255,255,${a})` : r < .8 ? `rgba(255,190,210,${a})` : `rgba(255,225,170,${a})`;
+  for (let i = 0; i < 300; i++) {
+    const x = rnd() * 96, y = rnd() * 96, r = rnd(), a = .2 + rnd() * .7;
+    g.fillStyle = r < .8 ? `rgba(255,255,255,${a})` : `rgba(235,240,255,${a})`;
     const sz = rnd() < .12 ? 1.6 : rnd() < .5 ? 1 : .6; g.fillRect(x, y, sz, sz);
   }
   for (let i = 0; i < 10; i++) { // a few cross-shaped glints
@@ -592,7 +592,11 @@ function facePath(L, P, x) { // face outline (jaw + raised brow line), with eyes
 function drawGlitter(x, L, P) {
   const path = facePath(L, P, x);
   x.save();
-  x.fillStyle = 'rgba(238,138,166,.38)'; x.fill(path, 'evenodd');
+  // soft white sheen that fades out toward the edge of the face, so there's no hard outline
+  const sheen = x.createRadialGradient(0, .3, .05, 0, .25, .62);
+  sheen.addColorStop(0, 'rgba(255,255,255,.14)'); sheen.addColorStop(.7, 'rgba(255,255,255,.08)'); sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = sheen; x.fill(path, 'evenodd');
+  x.globalAlpha = .65;
   const pat = x.createPattern(glitterTile(), 'repeat');
   if (pat && pat.setTransform && x.getTransform) {
     const j = Math.floor(Date.now() / 140) % 8; // shimmer
