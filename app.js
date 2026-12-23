@@ -1248,8 +1248,8 @@ async function renderYou() {
     <div class="card">
       <h2>Your data</h2>
       <p class="privacy">Sponge has no account and no server. Sessions, tags and timelapses are stored only in this browser on this device. Clearing your browser data erases them, so export a backup now and then.</p>
-      <div class="row"><button class="btn ghost sm" data-act="export">Export backup</button><label class="btn ghost sm" style="cursor:pointer">Import backup or plan<input type="file" accept="application/json" id="importFile" hidden></label></div>
-      <p class="sub">${esc(est)}. Backups include sessions, tags, tasks, goals and dates, not videos.</p>
+      <div class="row"><button class="btn ghost sm" data-act="export">Export backup</button><label class="btn ghost sm" style="cursor:pointer">Import backup or plan<input type="file" accept=".json,application/json,text/plain,text/json" id="importFile" hidden></label></div>
+      <p class="sub">Version 3 (week + filters). ${esc(est)}. Backups include sessions, tags, tasks, goals and dates, not videos.</p>
       <div class="row" style="margin-top:12px"><button class="btn danger sm" data-act="wipe">Erase everything</button></div>
     </div>`;
 }
@@ -1267,7 +1267,7 @@ async function exportData() {
 async function importData(file) {
   try {
     const d = JSON.parse(await file.text());
-    if (d.app === 'sponge-plan') { if (await mergePlan(d)) { renderYou(); toast(`Plan added: ${d.tasks.length} tasks, ${d.events.length} dates`); } return; }
+    if (d.app === 'sponge-plan') { if (await mergePlan(d)) { toast(`Plan added: ${d.tasks.length} tasks, ${d.events.length} dates`, 4000); showTab('week'); } else toast('Could not add that plan', 4000); return; }
     if (d.app !== 'sponge' || !Array.isArray(d.sessions)) throw new Error('bad');
     for (const t of d.tags || []) if (!S.tags.some(x => x.id === t.id)) S.tags.push(t);
     let n = 0;
