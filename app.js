@@ -156,6 +156,7 @@ async function startCamera() {
     });
     video.srcObject = cam.stream;
     video.classList.toggle('mirror', S.settings.facing === 'user' && S.settings.mirror);
+    video.classList.add('live');
     await video.play().catch(() => {});
     cam.ready = true; cam.off = false;
     $('#camOff').hidden = true;
@@ -170,7 +171,7 @@ async function startCamera() {
 }
 function stopCamera() {
   if (cam.stream) cam.stream.getTracks().forEach(t => t.stop());
-  cam.stream = null; cam.ready = false; video.srcObject = null;
+  cam.stream = null; cam.ready = false; video.srcObject = null; video.classList.remove('live');
 }
 
 // ---------- capture ----------
