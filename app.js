@@ -1081,8 +1081,13 @@ function renderWeek() {
   const tasks = S.tasks.filter(t => t.week === wk || (cur && !t.done && t.week < wk));
   const fromDay = cur ? dayKey(Date.now()) : wk, toDay = dayKey(cur ? Date.now() + 21 * DAY : b - DAY);
   const upcoming = S.events.filter(e => e.date >= fromDay && e.date <= toDay).sort((x, y) => x.date.localeCompare(y.date));
-  const tagOrder = [...S.tags.filter(t => S.goals[t.id] > 0), ...S.tags.filter(t => !(S.goals[t.id] > 0))];
-  const courses = tagOrder.filter(t => tasks.some(k => k.tag === t.id) || S.goals[t.id] > 0);
+  // dates that fall in this week show up as checkable items in their tag's list (unless a task already covers them)
+  const wkEnd = dayKey(b);
+  const datesIn = S.events.filter(e => e.date >= wk && e.date < wkEnd && !S.tasks.some(t => t.id === 'sub-' + e.id || (t.tag === e.tag && t.title.includes(e.title)))).sort((x, y) => x.date.localeCompare(y.date));
+  const OTHER = { id: '', name: 'Other', color: 'var(--mut)' };
+  const tagOrder = [...S.tags.filter(t => S.goals[t.id] > 0), ...S.tags.filter(t => !(S.goals[t.id] > 0)), OTHER];
+  const courses = tagOrder.filter(t => tasks.some(k => k.tag === t.id) || datesIn.some(e => (S.tags.some(x => x.id === e.tag) ? e.tag : '') === t.id) || (t.id && S.goals[t.id] > 0));
+  const evTag = e => S.tags.some(x => x.id === e.tag) ? e.tag : '';
   let totalGoal = 0, totalDone = 0;
   goalTags.forEach(t => { totalGoal += S.goals[t.id] * HOUR; totalDone += Math.min(byTag.get(t.id) || 0, S.goals[t.id] * HOUR); });
   $('#weekBody').innerHTML = `
@@ -1109,7 +1114,13 @@ function renderWeek() {
             <button class="tt" data-edit-task>${esc(k.title)}</button>
             ${lm || k.week < wk || k.links?.length ? `<div class="meta">${k.week < wk ? `<span class="carried">from ${new Date(parseDay(k.week)).toLocaleDateString([], { month: 'short', day: 'numeric' })}</span>` : ''}${lm ? `<span class="logged">${dur(lm)} logged</span>` : ''}${(k.links || []).map(l => `<a class="lnk" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join('')}</div>` : ''}
           </div>`; }).join('')}
-        <form class="addtask" data-addtask="${t.id}"><input type="text" placeholder="Add a task" aria-label="Add a task to ${esc(t.name)}"><button class="btn ghost sm">Add</button></form>
+        ${datesIn.filter(e => evTag(e) === t.id).map(e => { const d = new Date(parseDay(e.date)); return `
+          <div class="task ${e.done ? 'done' : ''}" data-evtask="${e.id}">
+            <input type="checkbox" class="check" ${e.done ? 'checked' : ''} aria-label="Done: ${esc(e.title)}">
+            <button class="tt" data-ev="${e.id}">${esc(e.title)}</button>
+            <div class="meta"><span class="${daysUntil(e.date) >= 0 && daysUntil(e.date) <= 3 && !e.done ? 'carried' : ''}">${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}${e.approx ? ' (approx)' : ''}</span></div>
+          </div>`; }).join('')}
+        ${t.id ? `<form class="addtask" data-addtask="${t.id}"><input type="text" placeholder="Add a task" aria-label="Add a task to ${esc(t.name)}"><button class="btn ghost sm">Add</button></form>` : ''}
       </div>`; }).join('')}
     ${!courses.length ? '<p class="empty">No tasks this week. Import a plan in Settings, or add one below.</p>' : ''}
     <button class="btn ghost wide" data-act="newcourse">${courses.length ? 'Add a task for another tag' : 'Add a task'}</button>`;
@@ -1201,6 +1212,8 @@ function bindWeek() {
   });
   box.addEventListener('change', async e => {
     if (!e.target.matches('.check')) return;
+    const evRow = e.target.closest('[data-evtask]');
+    if (evRow) { const ev = S.events.find(x => x.id === evRow.dataset.evtask); if (ev) { ev.done = e.target.checked; await saveEvents(); evRow.classList.toggle('done', ev.done); } return; }
     const t = taskById(e.target.closest('[data-task]').dataset.task); if (!t) return;
     t.done = e.target.checked; t.doneAt = t.done ? Date.now() : null; await saveTasks();
     e.target.closest('.task').classList.toggle('done', t.done);
@@ -1220,6 +1233,10 @@ async function mergePlan(plan) {
     for (const t of plan.tags) if (!S.tags.some(x => x.id === t.id)) S.tags.push(t);
     if (plan.removeTagIfUnused && !S.sessions.some(s => s.segments.some(g => g.tag === plan.removeTagIfUnused))) S.tags = S.tags.filter(t => t.id !== plan.removeTagIfUnused);
     for (const [k, v] of Object.entries(plan.goals)) if (!(k in S.goals) && S.tags.some(t => t.id === k)) S.goals[k] = v;
+    if (plan.removeTasks?.length) { // drop outdated plan tasks, but never ones you checked off or logged time on
+      const logged = taskMs(), rm = new Set(plan.removeTasks);
+      S.tasks = S.tasks.filter(t => !(rm.has(t.id) && !t.done && !logged.get(t.id)));
+    }
     for (const t of plan.tasks) if (!S.tasks.some(x => x.id === t.id)) S.tasks.push({ ...t, done: false });
     for (const e of plan.events) if (!S.events.some(x => x.id === e.id)) S.events.push(e);
     await Promise.all([saveTags(), saveTasks(), saveEvents(), saveGoals()]);
@@ -1249,7 +1266,7 @@ async function renderYou() {
       <h2>Your data</h2>
       <p class="privacy">Sponge has no account and no server. Sessions, tags and timelapses are stored only in this browser on this device. Clearing your browser data erases them, so export a backup now and then.</p>
       <div class="row"><button class="btn ghost sm" data-act="export">Export backup</button><label class="btn ghost sm" style="cursor:pointer">Import backup or plan<input type="file" accept=".json,application/json,text/plain,text/json" id="importFile" hidden></label></div>
-      <p class="sub">Version 3 (week + filters). ${esc(est)}. Backups include sessions, tags, tasks, goals and dates, not videos.</p>
+      <p class="sub">Version 4 (dates in to-do lists). ${esc(est)}. Backups include sessions, tags, tasks, goals and dates, not videos.</p>
       <div class="row" style="margin-top:12px"><button class="btn danger sm" data-act="wipe">Erase everything</button></div>
     </div>`;
 }
