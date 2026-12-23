@@ -105,9 +105,10 @@ body.on-record .top{display:none}
 #finish{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 #fxBtn[aria-expanded=true]{background:var(--ink);color:var(--bg)}
 /* while recording: only the top bar, timer and shutter stay */
-body.rec-live .tabs, body.rec-live #flip, body.rec-live #fxBtn, body.rec-live #finish, body.rec-live #fxStrip, body.rec-live #dimBtn{visibility:hidden;pointer-events:none}
-body.rec-live .tabs{opacity:0;transition:opacity .25s}
-body.rec-live .rec-bottom{padding-bottom:calc(40px + env(safe-area-inset-bottom))}
+body.on-record.rec-live #flip, body.on-record.rec-live #fxBtn, body.on-record.rec-live #finish, body.on-record.rec-live #fxStrip, body.on-record.rec-live #dimBtn{visibility:hidden;pointer-events:none}
+body.on-record.rec-live:not(.peek) .tabs{opacity:0;visibility:hidden;pointer-events:none}
+.tabs{transition:opacity .25s,visibility .25s}
+body.on-record.rec-live:not(.peek) .rec-bottom{padding-bottom:calc(40px + env(safe-area-inset-bottom))}
 .shutter{position:relative;width:84px;height:84px;border-radius:50%;border:0;background:none;padding:0;display:grid;place-items:center;touch-action:manipulation}
 .goal-ring{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
 .goal-ring circle{fill:none;stroke-width:3.2}
@@ -303,3 +304,15 @@ textarea{width:100%;min-height:76px;resize:vertical}
 .swatches{display:flex;flex-wrap:wrap;gap:10px;margin-top:6px}
 .swatch{width:34px;height:34px;border-radius:50%;border:0;background:var(--c)}
 .swatch[aria-pressed=true]{box-shadow:0 0 0 2px var(--plate),0 0 0 4px var(--ink)}
+
+/* camera view kept running behind other tabs during a session */
+.record.behind{pointer-events:none}
+.record.behind #dim,.record.behind #countdown{display:none}
+body:not(.on-record)::before{content:"";position:fixed;inset:0;background:var(--bg);z-index:2;pointer-events:none}
+.view.page{position:relative;z-index:3}
+.top{position:relative;z-index:4}
+.recmini{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tabs-h) + 22px + env(safe-area-inset-bottom));z-index:31;display:flex;align-items:center;gap:10px;border-radius:999px;padding:9px 16px;color:var(--ink);font:400 17px var(--serif);font-variant-numeric:tabular-nums}
+.recmini .dot{width:8px;height:8px;border-radius:50%;background:var(--rose)}
+.recmini.paused .dot{background:var(--mut)}
+.recmini .lbl{font:500 12px var(--sans);color:var(--mut)}
+@media (prefers-reduced-motion:no-preference){.recmini:not(.paused) .dot{animation:blink 1.8s ease-in-out infinite}}

@@ -105,8 +105,16 @@ function closeSheet() {
 function showTab(tab) {
   S.tab = tab;
   $$('.tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
-  $$('.view').forEach(v => v.hidden = v.dataset.view !== tab);
+  // during a session the camera view stays mounted behind other tabs so capture keeps running
+  const keepCam = !!S.active && (S.active.status === 'rec' || S.active.status === 'paused');
+  $$('.view').forEach(v => {
+    const isRec = v.dataset.view === 'record';
+    v.hidden = v.dataset.view !== tab && !(isRec && keepCam);
+    if (isRec) v.classList.toggle('behind', tab !== 'record');
+  });
   document.body.classList.toggle('on-record', tab === 'record');
+  document.body.classList.remove('peek');
+  syncRecMini();
   if (tab === 'record') { armDim(); fxLoop(); } else { disarmDim(); cancelCountdown(); }
   if (tab === 'week') renderWeek();
   if (tab === 'log') renderLog();
@@ -305,7 +313,20 @@ function paintClock() {
   const A = S.active, ms = A ? sessMs(A) : 0;
   $('#timer').textContent = clock(ms);
   if (!$('#dim').hidden) { $('#dimTime').textContent = clock(ms); }
+  if (!$('#recMini').hidden) $('#recMiniTime').textContent = clock(ms);
   paintToday();
+}
+function syncRecMini() {
+  const A = S.active, on = !!A && (A.status === 'rec' || A.status === 'paused') && S.tab !== 'record';
+  const m = $('#recMini'); m.hidden = !on;
+  if (on) { m.classList.toggle('paused', A.status === 'paused'); $('.lbl', m).textContent = A.status === 'paused' ? 'Paused' : 'Recording'; $('#recMiniTime').textContent = clock(sessMs(A)); }
+  if (!on && S.tab !== 'record') $('#view-record').hidden = true;
+}
+// tap the record screen while recording: the tab bar shows for a few seconds
+let peekT = null;
+function peek() {
+  document.body.classList.add('peek'); clearTimeout(peekT);
+  peekT = setTimeout(() => document.body.classList.remove('peek'), 4000);
 }
 function paintToday() {
   const t = todayMs(), goal = S.settings.goalH * HOUR;
@@ -323,6 +344,7 @@ function syncRecordUI() {
   $('#finish').hidden = !(live || paused);
   $('#fxBtn').hidden = !!(live || paused);
   document.body.classList.toggle('rec-live', live);
+  syncRecMini();
   $('#dimBtn').hidden = !live;
   $('#recBadge').hidden = !(live || paused);
   $('#recBadge').classList.toggle('paused', paused);
@@ -410,7 +432,11 @@ const FILTERS = [
   { id: 'mono', name: 'Mono', ops: [['grayscale', 1], ['contrast', 1.18]] },
   { id: 'film', name: 'Film', ops: [['sepia', .35], ['contrast', .9], ['brightness', 1.07], ['saturate', .85]] },
   { id: 'dream', name: 'Dreamy', ops: [['saturate', 1.35], ['brightness', 1.08], ['contrast', .88], ['hue-rotate', -8]] },
+  { id: 'dalmatian', name: 'Dalmatian', face: 'dalmatian' },
+  { id: 'sparkle', name: 'Sparkle', face: 'sparkle' },
   { id: 'puppy', name: 'Puppy', face: 'puppy' },
+  { id: 'bunny', name: 'Bunny', face: 'bunny' },
+  { id: 'bear', name: 'Bear', face: 'bear' },
   { id: 'kitty', name: 'Kitty', face: 'kitty' },
 ];
 const filterDef = () => FILTERS.find(f => f.id === S.settings.filter) || FILTERS[0];
@@ -456,6 +482,10 @@ function applyLiveFilter() {
 }
 function renderFxStrip() {
   const icon = id => id === 'puppy' ? '<svg viewBox="0 0 32 32"><path d="M6 9c2-4 6-4 7-1l-1 9c-3 1-6-2-6-8zM26 9c-2-4-6-4-7-1l1 9c3 1 6-2 6-8z" fill="#9a6a48"/><ellipse cx="16" cy="20" rx="4" ry="3" fill="#1b1b1b"/><path d="M14 24c0 4 4 4 4 0z" fill="#e88a9a"/></svg>'
+    : id === 'dalmatian' ? '<svg viewBox="0 0 32 32"><circle cx="16" cy="17" r="9" fill="#e7a3b4"/><path d="M5 8c3-4 7-3 8 0l-2 6C8 15 5 13 5 8zM27 8c-3-4-7-3-8 0l2 6c3 1 6-1 6-6z" fill="#fff"/><circle cx="8" cy="9" r="1.6" fill="#111"/><circle cx="24" cy="10" r="1.4" fill="#111"/><ellipse cx="16" cy="21" rx="5" ry="3.5" fill="#fff"/><ellipse cx="16" cy="19.5" rx="2.6" ry="1.8" fill="#111"/></svg>'
+    : id === 'sparkle' ? '<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="10" fill="#e7a3b4"/><path d="M11 10l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1zM21 16l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" fill="#fff"/></svg>'
+    : id === 'bunny' ? '<svg viewBox="0 0 32 32"><path d="M10 15C8 9 9 3 11 3s3 6 2 12zM22 15c2-6 1-12-1-12s-3 6-2 12z" fill="#f4f1f2"/><path d="M11 13c-1-4-.5-8 0-8s1.2 4 .8 8zM21 13c1-4 .5-8 0-8s-1.2 4-.8 8z" fill="#ef9fb0"/><path d="M14.5 21h3L16 23z" fill="#ef8fa1"/></svg>'
+    : id === 'bear' ? '<svg viewBox="0 0 32 32"><circle cx="8" cy="9" r="4.5" fill="#8b5a3c"/><circle cx="24" cy="9" r="4.5" fill="#8b5a3c"/><circle cx="8" cy="9" r="2.2" fill="#c9906a"/><circle cx="24" cy="9" r="2.2" fill="#c9906a"/><ellipse cx="16" cy="21" rx="5.5" ry="4" fill="#c9906a"/><ellipse cx="16" cy="19.5" rx="2.4" ry="1.7" fill="#2a1d17"/></svg>'
     : id === 'kitty' ? '<svg viewBox="0 0 32 32"><path d="M7 14L9 4l7 6zM25 14L23 4l-7 6z" fill="#5d6670"/><path d="M14.5 19h3l-1.5 2z" fill="#e88a9a"/><path d="M12 20H4M12 22l-7 2M20 20h8M20 22l7 2" stroke="#e3ebf2" stroke-width="1" stroke-linecap="round"/></svg>' : '';
   $('#fxStrip').innerHTML = FILTERS.map(f => `<button class="fxchip" role="radio" aria-checked="${f.id === S.settings.filter}" data-fx="${f.id}"><span class="sw" ${f.ops ? `style="filter:${cssFilter(f.ops)}"` : ''}>${f.face ? icon(f.id) : f.id === 'none' ? 'Aa' : '<i></i>'}</span>${f.name}</button>`).join('');
 }
@@ -528,6 +558,77 @@ function fxLoop() {
   fx.raf = requestAnimationFrame(step);
 }
 const avgPt = (P, a, b) => { let x = 0, y = 0; for (let i = a; i <= b; i++) { x += P[i].x; y += P[i].y; } const n = b - a + 1; return { x: x / n, y: y / n }; };
+
+// glitter: a tile of tiny sparkles, kept in device pixels so it looks the same at any face size
+let _glit = null;
+function glitterTile() {
+  if (_glit) return _glit;
+  const c = document.createElement('canvas'); c.width = c.height = 96; const g = c.getContext('2d');
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 520; i++) {
+    const x = rnd() * 96, y = rnd() * 96, r = rnd(), a = .25 + rnd() * .75;
+    g.fillStyle = r < .5 ? `rgba(255,255,255,${a})` : r < .8 ? `rgba(255,190,210,${a})` : `rgba(255,225,170,${a})`;
+    const sz = rnd() < .12 ? 1.6 : rnd() < .5 ? 1 : .6; g.fillRect(x, y, sz, sz);
+  }
+  for (let i = 0; i < 10; i++) { // a few cross-shaped glints
+    const x = rnd() * 96, y = rnd() * 96; g.fillStyle = 'rgba(255,255,255,.95)';
+    g.fillRect(x - 2, y - .4, 4, .8); g.fillRect(x - .4, y - 2, .8, 4);
+  }
+  return (_glit = c);
+}
+function facePath(L, P, x) { // face outline (jaw + raised brow line), with eyes and lips cut out
+  const pts = [];
+  for (let i = 0; i <= 16; i++) pts.push(L(P[i]));
+  for (let i = 26; i >= 17; i--) { const p = L(P[i]); const t = (i - 17) / 9, lift = .2 + .12 * Math.sin(t * Math.PI); pts.push({ x: p.x * 1.04, y: p.y - lift }); }
+  const path = new Path2D(); const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  let m = mid(pts.at(-1), pts[0]); path.moveTo(m.x, m.y);
+  for (let i = 0; i < pts.length; i++) { const n = mid(pts[i], pts[(i + 1) % pts.length]); path.quadraticCurveTo(pts[i].x, pts[i].y, n.x, n.y); }
+  path.closePath();
+  const hole = (a, b, grow) => { const ps = []; for (let i = a; i <= b; i++) ps.push(L(P[i])); const cx = ps.reduce((s, p) => s + p.x, 0) / ps.length, cy = ps.reduce((s, p) => s + p.y, 0) / ps.length;
+    ps.forEach((p, i) => { const q = { x: cx + (p.x - cx) * grow, y: cy + (p.y - cy) * grow * 1.35 }; i ? path.lineTo(q.x, q.y) : path.moveTo(q.x, q.y); }); path.closePath(); };
+  hole(36, 41, 1.45); hole(42, 47, 1.45); hole(48, 59, 1.08);
+  return path;
+}
+function drawGlitter(x, L, P) {
+  const path = facePath(L, P, x);
+  x.save();
+  x.fillStyle = 'rgba(238,138,166,.38)'; x.fill(path, 'evenodd');
+  const pat = x.createPattern(glitterTile(), 'repeat');
+  if (pat && pat.setTransform && x.getTransform) {
+    const j = Math.floor(Date.now() / 140) % 8; // shimmer
+    pat.setTransform(x.getTransform().inverse().translate(j * 13, j * 7));
+    x.fillStyle = pat; x.fill(path, 'evenodd');
+  }
+  x.restore();
+}
+function blush(x, nose) {
+  for (const sgn of [-1, 1]) {
+    const cx = sgn * .29, cy = nose.y * .62, g = x.createRadialGradient(cx, cy, 0, cx, cy, .13);
+    g.addColorStop(0, 'rgba(244,120,150,.42)'); g.addColorStop(1, 'rgba(244,120,150,0)');
+    x.fillStyle = g; x.beginPath(); x.arc(cx, cy, .13, 0, Math.PI * 2); x.fill();
+  }
+}
+function earPath(x) { // the floppy ear shape, in ear space
+  x.beginPath(); x.moveTo(.18, -.62);
+  x.bezierCurveTo(.42, -.82, .74, -.66, .70, -.30);
+  x.bezierCurveTo(.68, -.02, .60, .16, .50, .14);
+  x.bezierCurveTo(.40, .12, .38, -.10, .36, -.30);
+  x.bezierCurveTo(.33, -.46, .26, -.52, .18, -.62); x.closePath();
+}
+function snout(x, nose, lip, color, shade) {
+  const cy = (nose.y + lip.y) / 2 + .01;
+  x.fillStyle = color; x.beginPath(); x.ellipse(nose.x - .075, cy, .12, .1, 0, 0, Math.PI * 2); x.ellipse(nose.x + .075, cy, .12, .1, 0, 0, Math.PI * 2); x.fill();
+  if (shade) { x.strokeStyle = shade; x.lineWidth = .008; x.beginPath(); x.moveTo(nose.x, nose.y + .03); x.lineTo(nose.x, cy + .05); x.stroke(); }
+}
+function bigNose(x, nx, ny, s = 1) {
+  x.beginPath(); x.moveTo(nx - .1 * s, ny - .03 * s);
+  x.bezierCurveTo(nx - .1 * s, ny - .09 * s, nx + .1 * s, ny - .09 * s, nx + .1 * s, ny - .03 * s);
+  x.bezierCurveTo(nx + .1 * s, ny + .03 * s, nx + .03 * s, ny + .07 * s, nx, ny + .07 * s);
+  x.bezierCurveTo(nx - .03 * s, ny + .07 * s, nx - .1 * s, ny + .03 * s, nx - .1 * s, ny - .03 * s); x.closePath();
+  x.fillStyle = '#1b1918'; x.fill();
+  x.beginPath(); x.ellipse(nx - .035 * s, ny - .045 * s, .03 * s, .015 * s, -.2, 0, Math.PI * 2); x.fillStyle = 'rgba(255,255,255,.6)'; x.fill();
+}
+
 // Draws in video-pixel space. Local frame: origin between the eyes, x along the eye line, 1 unit = face width.
 function drawFace(x, P, kind) {
   const le = avgPt(P, 36, 41), re = avgPt(P, 42, 47);
@@ -539,7 +640,46 @@ function drawFace(x, P, kind) {
   const open = (mBot.y - mTop.y) / Math.max(.05, chin.y);
   x.save(); x.translate(c.x, c.y); x.rotate(ang); x.scale(u, u);
   x.lineJoin = 'round'; x.lineCap = 'round';
-  if (kind === 'puppy') {
+  const lip = L(P[51]);
+  if (kind === 'dalmatian' || kind === 'sparkle') {
+    drawGlitter(x, L, P);
+    if (kind === 'sparkle') blush(x, nose);
+    if (kind === 'dalmatian') {
+      for (const sgn of [-1, 1]) { // white spotted ears that flop out to the sides
+        x.save(); x.scale(sgn, 1); x.translate(.2, -.42); x.rotate(-.55); x.scale(.62, .62);
+        earPath(x); x.fillStyle = '#f7f6f4'; x.fill(); x.save(); x.clip();
+        x.fillStyle = '#141414';
+        for (const [ex, ey, r] of [[.62, -.45, .09], [.44, -.12, .07], [.62, .02, .1], [.3, -.55, .05], [.5, -.62, .05], [.7, -.2, .05]]) { x.beginPath(); x.ellipse(ex, ey, r, r * .8, .4, 0, Math.PI * 2); x.fill(); }
+        x.restore(); x.lineWidth = .012; x.strokeStyle = 'rgba(0,0,0,.25)'; earPath(x); x.stroke();
+        x.restore();
+      }
+      snout(x, nose, lip, '#f7f6f4', 'rgba(0,0,0,.35)');
+      x.fillStyle = '#141414'; for (const sgn of [-1, 1]) for (const [dx, dy] of [[.12, .05], [.16, .02], [.15, .09]]) { x.beginPath(); x.arc(nose.x + sgn * dx, (nose.y + lip.y) / 2 + dy - .02, .01, 0, Math.PI * 2); x.fill(); }
+      bigNose(x, nose.x, nose.y - .01, 1.05);
+    }
+  } else if (kind === 'bunny') {
+    blush(x, nose);
+    for (const sgn of [-1, 1]) {
+      x.save(); x.scale(sgn, 1); x.translate(.2, -.55); x.rotate(.16);
+      x.beginPath(); x.moveTo(-.07, 0); x.bezierCurveTo(-.12, -.35, -.06, -.72, .02, -.74); x.bezierCurveTo(.1, -.72, .14, -.35, .08, 0); x.closePath();
+      x.fillStyle = '#f6f3f4'; x.fill();
+      x.beginPath(); x.moveTo(-.035, -.04); x.bezierCurveTo(-.07, -.33, -.03, -.62, .015, -.64); x.bezierCurveTo(.06, -.62, .08, -.33, .045, -.04); x.closePath();
+      x.fillStyle = '#efa0b2'; x.fill();
+      x.restore();
+    }
+    const nx = nose.x, ny = nose.y;
+    x.beginPath(); x.moveTo(nx - .045, ny - .03); x.lineTo(nx + .045, ny - .03); x.lineTo(nx, ny + .025); x.closePath(); x.fillStyle = '#ef8fa1'; x.fill();
+    x.strokeStyle = 'rgba(255,255,255,.85)'; x.lineWidth = .007;
+    for (const sgn of [-1, 1]) for (const a of [-.03, .02]) { x.beginPath(); x.moveTo(nx + sgn * .08, ny + .02 + a); x.lineTo(nx + sgn * .36, ny + a * 2.2); x.stroke(); }
+    if (open > .08) { x.fillStyle = '#fff'; x.fillRect(mTop.x - .045, mTop.y, .042, .06); x.fillRect(mTop.x + .003, mTop.y, .042, .06); }
+  } else if (kind === 'bear') {
+    blush(x, nose);
+    for (const sgn of [-1, 1]) { const ex = sgn * .4, ey = -.62;
+      x.fillStyle = '#7d5036'; x.beginPath(); x.arc(ex, ey, .14, 0, Math.PI * 2); x.fill();
+      x.fillStyle = '#c4916d'; x.beginPath(); x.arc(ex, ey + .01, .075, 0, Math.PI * 2); x.fill(); }
+    snout(x, nose, lip, '#d2a07b', 'rgba(60,35,25,.45)');
+    bigNose(x, nose.x, nose.y - .005, .85);
+  } else if (kind === 'puppy') {
     for (const sgn of [-1, 1]) { // floppy ears
       x.save(); x.scale(sgn, 1); x.translate(.158, -.238); x.scale(.68, .68);
       x.beginPath(); x.moveTo(.18, -.62);
@@ -1311,7 +1451,7 @@ async function renderYou() {
       <h2>Your data</h2>
       <p class="privacy">Sponge has no account and no server. Sessions, tags and timelapses are stored only in this browser on this device. Clearing your browser data erases them, so export a backup now and then.</p>
       <div class="row"><button class="btn ghost sm" data-act="export">Export backup</button><label class="btn ghost sm" style="cursor:pointer">Import backup or plan<input type="file" accept=".json,application/json,text/plain,text/json" id="importFile" hidden></label></div>
-      <p class="sub">Version 5 (add goals, delete tasks). ${esc(est)}. Backups include sessions, tags, tasks, goals and dates, not videos.</p>
+      <p class="sub">Version 6 (tabs while recording, more filters). ${esc(est)}. Backups include sessions, tags, tasks, goals and dates, not videos.</p>
       <div class="row" style="margin-top:12px"><button class="btn danger sm" data-act="wipe">Erase everything</button></div>
     </div>`;
 }
@@ -1356,9 +1496,12 @@ function bind() {
   };
   $('#finish').onclick = finishSession;
   $('#dimBtn').onclick = dim;
-  $('#dim').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); undim(); armDim(); });
+  $('#dim').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); undim(); armDim(); if (S.active?.status === 'rec') peek(); });
   $('#countdown').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); cancelCountdown(); armDim(); });
   document.addEventListener('pointerdown', e => { if (S.active?.status === 'rec' && !e.target.closest('#dim,#countdown')) armDim(); }, { passive: true });
+  $('#view-record').addEventListener('click', e => { if (S.active?.status === 'rec' && S.tab === 'record' && !e.target.closest('#shutter')) peek(); });
+  $('.tabs').addEventListener('pointerdown', () => { if (document.body.classList.contains('peek')) peek(); });
+  $('#recMini').onclick = () => showTab('record');
   $('#fxBtn').onclick = toggleFxStrip;
   $('#fxStrip').addEventListener('click', e => {
     const b = e.target.closest('[data-fx]'); if (!b) return;
