@@ -20,7 +20,10 @@ const dayLabel = t => {
   if (k === today) return 'Today'; if (k === yest) return 'Yesterday';
   return new Date(t).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 };
-const PALETTE = ['#E3A72F', '#D9604F', '#3E8E6A', '#2F7F8A', '#7A63C4', '#C9568E', '#A9874F', '#5E7882'];
+// Muted tag colors that sit on PandaWare navy: steel blue first, then soft companions at the same lightness.
+const PALETTE = ['#86aee0', '#9cc3b0', '#d4b98c', '#b7a6d9', '#d9a0a8', '#8fc4cf', '#c3d0da', '#7d93ab'];
+const OLD_PALETTE = ['#E3A72F', '#D9604F', '#3E8E6A', '#2F7F8A', '#7A63C4', '#C9568E', '#A9874F', '#5E7882'];
+const OLD_TO_NEW = { '#E3A72F': '#d4b98c', '#D9604F': '#d9a0a8', '#3E8E6A': '#9cc3b0', '#2F7F8A': '#86aee0', '#7A63C4': '#b7a6d9', '#C9568E': '#d9a0a8', '#A9874F': '#d4b98c', '#5E7882': '#7d93ab' };
 
 // ---------- storage ----------
 const DB = (() => {
@@ -59,16 +62,16 @@ const DB = (() => {
 const frameKey = (sid, i) => `${sid}:${pad(i, 7)}`;
 
 // ---------- state ----------
-const DEFAULT_SETTINGS = { goalH: 4, dimAfter: 30, capSec: 60, overlay: true, facing: 'user', mirror: true };
+const DEFAULT_SETTINGS = { goalH: 4, dimAfter: 5, capSec: 60, overlay: true, facing: 'user', mirror: true };
 const DEFAULT_TAGS = [
-  { id: 't1', name: 'Calc', color: PALETTE[3] },
-  { id: 't2', name: 'Physics', color: PALETTE[4] },
-  { id: 't3', name: 'VIPER', color: PALETTE[0] },
-  { id: 't4', name: 'Writing', color: PALETTE[1] },
-  { id: 't5', name: 'Reading', color: PALETTE[2] },
+  { id: 't1', name: 'Calc', color: PALETTE[0] },
+  { id: 't2', name: 'Physics', color: PALETTE[3] },
+  { id: 't3', name: 'VIPER', color: PALETTE[2] },
+  { id: 't4', name: 'Writing', color: PALETTE[4] },
+  { id: 't5', name: 'Reading', color: PALETTE[1] },
 ];
 const S = { ver: 0, settings: { ...DEFAULT_SETTINGS }, tags: [], sessions: [], active: null, curTag: null, tab: 'record', logMode: 'sessions', range: '7' };
-const tagById = id => S.tags.find(t => t.id === id) || { id: '', name: 'Untagged', color: '#8FA9A5' };
+const tagById = id => S.tags.find(t => t.id === id) || { id: '', name: 'Untagged', color: '#8a9aa8' };
 const saveSettings = () => DB.put('kv', S.settings, 'settings');
 const saveTags = () => DB.put('kv', S.tags, 'tags');
 
@@ -80,7 +83,7 @@ function toast(msg, ms = 2600) {
 function ask(msg, yes = 'OK', danger = false) {
   return new Promise(res => {
     $('#askMsg').textContent = msg; $('#askYes').textContent = yes;
-    $('#askYes').className = 'btn' + (danger ? ' stop' : '');
+    $('#askYes').className = 'btn ' + (danger ? 'danger' : 'primary');
     $('#askWrap').hidden = false; $('#askYes').focus();
     const done = v => { $('#askWrap').hidden = true; $('#askYes').onclick = $('#askNo').onclick = null; res(v); };
     $('#askYes').onclick = () => done(true); $('#askNo').onclick = () => done(false);
@@ -97,6 +100,8 @@ function showTab(tab) {
   S.tab = tab;
   $$('.tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   $$('.view').forEach(v => v.hidden = v.dataset.view !== tab);
+  document.body.classList.toggle('on-record', tab === 'record');
+  if (tab === 'record') armDim(); else { disarmDim(); cancelCountdown(); }
   if (tab === 'log') renderLog();
   if (tab === 'stats') renderStats();
   if (tab === 'you') renderYou();
@@ -147,18 +152,18 @@ async function startCamera() {
   stopCamera();
   try {
     cam.stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: S.settings.facing, width: { ideal: 960 }, height: { ideal: 960 } }, audio: false,
+      video: { facingMode: S.settings.facing, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false,
     });
     video.srcObject = cam.stream;
     video.classList.toggle('mirror', S.settings.facing === 'user' && S.settings.mirror);
     await video.play().catch(() => {});
     cam.ready = true; cam.off = false;
-    $('#camOff').hidden = true; $('#camTools').hidden = false;
+    $('#camOff').hidden = true;
     cam.stream.getVideoTracks()[0].addEventListener('ended', () => { cam.ready = false; });
   } catch (e) {
     cam.ready = false;
     $('#camOff').hidden = false;
-    $('#camOff p').textContent = e && e.name === 'NotAllowedError'
+    $('#camOffMsg').textContent = e && e.name === 'NotAllowedError'
       ? 'Camera permission was blocked. Allow it in your browser settings, or record without video.'
       : 'Could not open the camera. You can still record time without video.';
   }
@@ -171,9 +176,10 @@ function stopCamera() {
 // ---------- capture ----------
 const cap = { timer: null, canvas: document.createElement('canvas'), busy: false, lastShot: 0 };
 function frameSize() {
-  const vw = video.videoWidth || 720, vh = video.videoHeight || 960;
-  const long = 640, k = long / Math.max(vw, vh);
-  return [Math.round(vw * k / 2) * 2, Math.round(vh * k / 2) * 2];
+  const sw = window.innerWidth || 390, sh = window.innerHeight || 844, long = 960;
+  const portrait = sh >= sw, ar = Math.min(sw, sh) / Math.max(sw, sh);
+  const a = long, b = Math.round(long * ar / 2) * 2;
+  return portrait ? [b, a] : [a, b];
 }
 async function captureFrame() {
   const A = S.active; if (!A || cap.busy || !cam.ready || video.readyState < 2) return;
@@ -189,15 +195,7 @@ async function captureFrame() {
     x.drawImage(video, (w - vw * k) / 2, (h - vh * k) / 2, vw * k, vh * k);
     x.restore();
     if (S.settings.overlay) {
-      const t = clock(sessMs(A)), tg = tagById(S.curTag);
-      const fs = Math.round(h * 0.045);
-      x.font = `700 ${fs}px Manrope, system-ui, sans-serif`;
-      const label = `${t}  ${tg.name}`, tw = x.measureText(label).width;
-      const px = fs * 0.6, bh = fs * 1.6, bx = fs * 0.6, by = h - bh - fs * 0.6;
-      x.fillStyle = 'rgba(12,31,34,.62)';
-      roundRect(x, bx, by, tw + px * 2 + fs * 0.8, bh, bh / 2); x.fill();
-      x.fillStyle = tg.color; x.beginPath(); x.arc(bx + px + fs * 0.3, by + bh / 2, fs * 0.28, 0, 7); x.fill();
-      x.fillStyle = '#fff'; x.textBaseline = 'middle'; x.fillText(label, bx + px + fs * 0.8, by + bh / 2 + 1);
+      drawOverlay(x, w, h, sessMs(A), tagById(S.curTag));
     }
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.62));
     if (!blob || !S.active || S.active.id !== A.id) return;
@@ -214,6 +212,32 @@ async function captureFrame() {
     persistActive();
   } catch (e) { console.warn('capture', e); }
   finally { cap.busy = false; }
+}
+// Latent-style caption: small tracked tag, big serif time, wordmark. Centered near the bottom.
+function drawOverlay(x, w, h, ms, tg) {
+  const u = Math.min(w, h) / 100, cx = w / 2;
+  const g = x.createLinearGradient(0, h * 0.62, 0, h);
+  g.addColorStop(0, 'rgba(4,6,8,0)'); g.addColorStop(1, 'rgba(4,6,8,.72)');
+  x.fillStyle = g; x.fillRect(0, h * 0.62, w, h * 0.38);
+  x.textAlign = 'center'; x.textBaseline = 'alphabetic';
+  x.shadowColor = 'rgba(0,0,0,.45)'; x.shadowBlur = u * 2;
+  const s = Math.floor(ms / 1000), hh = Math.floor(s / 3600), mm = Math.floor(s / 60) % 60;
+  const big = hh ? `${hh}h ${pad(mm)}m` : `${mm}m ${pad(s % 60)}s`;
+  const yBig = h - u * 22;
+  x.fillStyle = 'rgba(227,235,242,.78)';
+  x.font = `600 ${u * 3.1}px -apple-system, Helvetica, Arial, sans-serif`;
+  if ('letterSpacing' in x) x.letterSpacing = `${u * 0.7}px`;
+  x.fillText((tg.name || '').toUpperCase(), cx, yBig - u * 13.5);
+  if ('letterSpacing' in x) x.letterSpacing = '0px';
+  x.fillStyle = '#e3ebf2';
+  x.font = `400 ${u * 13}px "Times New Roman", Times, Tinos, serif`;
+  x.fillText(big, cx, yBig);
+  x.font = `400 ${u * 5.2}px "Times New Roman", Times, Tinos, serif`;
+  const wm = 'Sponge', ww = x.measureText(wm + '.').width;
+  x.textAlign = 'left'; x.fillStyle = 'rgba(227,235,242,.9)';
+  x.fillText(wm, cx - ww / 2, yBig + u * 9);
+  x.fillStyle = '#86aee0'; x.fillText('.', cx - ww / 2 + x.measureText(wm).width, yBig + u * 9);
+  x.shadowBlur = 0; x.textAlign = 'start';
 }
 function roundRect(x, a, b, w, h, r) { x.beginPath(); x.moveTo(a + r, b); x.arcTo(a + w, b, a + w, b + h, r); x.arcTo(a + w, b + h, a, b + h, r); x.arcTo(a, b + h, a, b, r); x.arcTo(a, b, a + w, b, r); x.closePath(); }
 
@@ -239,7 +263,7 @@ function startSession() {
 function pauseSession() {
   const A = S.active; if (!A || A.status !== 'rec') return;
   const g = A.segments.at(-1); g.end = Date.now(); A.status = 'paused';
-  persistActive(true); syncRecordUI(); disarmDim();
+  persistActive(true); syncRecordUI(); disarmDim(); cancelCountdown();
 }
 function resumeSession() {
   const A = S.active; if (!A || A.status !== 'paused') return;
@@ -263,7 +287,7 @@ async function finishSession() {
   A.status = 'stopped'; A.end = A.segments.at(-1).end;
   A.segments = A.segments.filter(g => g.end - g.start >= 1000);
   await persistActive(true);
-  stopTicking(); disarmDim(); undim(); unlockWake(); syncRecordUI();
+  stopTicking(); disarmDim(); cancelCountdown(); undim(); unlockWake(); syncRecordUI();
   openReview(A);
 }
 
@@ -290,36 +314,47 @@ function paintClock() {
 function paintToday() {
   const t = todayMs(), goal = S.settings.goalH * HOUR;
   $('#todayChip').textContent = `${dur(t)} today`;
-  const f = Math.min(1, t / goal);
-  $('#waterRect').setAttribute('y', String(200 - 200 * f));
+  $('#todayPill').textContent = `${dur(t)} of ${S.settings.goalH}h today`;
+  const f = Math.min(1, t / goal), C = 289.03;
+  $('#goalArc').setAttribute('stroke-dasharray', `${(C * f).toFixed(1)} ${C}`);
 }
-const GLYPH = {
-  play: '<path d="M86 70 L136 100 L86 130 Z"/>',
-  pause: '<rect x="80" y="72" width="14" height="56" rx="4"/><rect x="106" y="72" width="14" height="56" rx="4"/>',
-};
 function syncRecordUI() {
   const A = S.active, st = A?.status;
   const live = st === 'rec', paused = st === 'paused';
-  $('#spGlyph').innerHTML = live ? GLYPH.pause : GLYPH.play;
-  $('#spongeBtn').classList.toggle('live', live);
-  $('#spongeBtn').setAttribute('aria-label', live ? 'Pause session' : paused ? 'Resume session' : 'Start session');
-  $('#recActions').hidden = !(live || paused);
+  const sh = $('#shutter');
+  sh.classList.toggle('live', live); sh.classList.toggle('paused', paused);
+  sh.setAttribute('aria-label', live ? 'Pause session' : paused ? 'Resume session' : st === 'stopped' ? 'Review session' : 'Start session');
+  $('#finish').disabled = !(live || paused);
   $('#dimBtn').hidden = !live;
   $('#recBadge').hidden = !(live || paused);
   $('#recBadge').classList.toggle('paused', paused);
   $('#recBadgeText').textContent = paused ? 'Paused' : (A?.video ? 'Recording timelapse' : 'Timing');
   $('#flip').disabled = !!(live || paused);
   const tg = tagById(S.curTag);
-  $('#timerSub').textContent = live ? `On ${tg.name}. Tap the sponge to pause.` : paused ? 'Paused. Tap the sponge to keep going.' : st === 'stopped' ? 'Unsaved session. Tap the sponge to review it.' : `Tap the sponge to start ${tg.name}`;
+  $('#kicker').textContent = live ? tg.name : paused ? `Paused · ${tg.name}` : st === 'stopped' ? 'Unsaved session' : tg.name;
   $('#dimTag').textContent = tg.name;
   paintClock();
 }
 
 // ---------- dim ----------
 let dimT = null, dimMoveT = null;
-function armDim() { disarmDim(); const s = S.settings.dimAfter; if (s > 0 && S.active?.status === 'rec') dimT = setTimeout(dim, s * 1000); }
+let cdT = null;
+function armDim() {
+  disarmDim(); const s = S.settings.dimAfter;
+  if (s > 0 && S.active?.status === 'rec' && S.tab === 'record' && $('#dim').hidden) dimT = setTimeout(startCountdown, s * 1000);
+}
 function disarmDim() { clearTimeout(dimT); dimT = null; }
+function startCountdown() {
+  if (S.active?.status !== 'rec' || S.tab !== 'record' || !$('#sheetWrap').hidden || !$('#askWrap').hidden) return;
+  let n = 3; const box = $('#countdown'), num = $('#countNum');
+  const show = () => { num.textContent = n; num.classList.remove('tick'); void num.offsetWidth; num.classList.add('tick'); };
+  box.hidden = false; show();
+  clearInterval(cdT);
+  cdT = setInterval(() => { n--; if (n <= 0) { cancelCountdown(); dim(); } else show(); }, 1000);
+}
+function cancelCountdown() { clearInterval(cdT); cdT = null; $('#countdown').hidden = true; }
 function dim() {
+  cancelCountdown(); disarmDim();
   if (S.active?.status !== 'rec' || !$('#sheetWrap').hidden) return;
   $('#dim').hidden = false; moveDimClock(); paintClock();
   clearInterval(dimMoveT); dimMoveT = setInterval(moveDimClock, 60000); // drift to avoid burn-in
@@ -422,12 +457,12 @@ function editorHTML(s, { title, isNew, videoBlock = '' }) {
     <div class="sheet-head"><h2 id="sheetTitle">${title}</h2><button class="link" data-act="close">Close</button></div>
     ${videoBlock}
     ${isNew === 'manual' ? `<label class="field"><span>Date</span><input type="date" id="edDate" value="${dayKey(s.start)}"></label>` : ''}
-    <div class="row" style="justify-content:space-between;margin-top:14px"><strong id="edTotal">${dur(sessMs(s))}</strong><span class="sess-time">What was each block for?</span></div>
+    <div class="total-line"><strong id="edTotal">${dur(sessMs(s))}</strong><span class="sess-time">What was each block for?</span></div>
     <div class="segs" id="segs">${segRows(s.segments)}</div>
     <label class="field"><span>Note</span><textarea id="edNote" placeholder="What did you get done?">${esc(s.note || '')}</textarea></label>
     <div class="sheet-foot">
-      ${isNew === 'review' ? '<button class="btn ghost" data-act="discard">Discard</button>' : isNew === 'manual' ? '<span></span>' : '<button class="btn ghost" data-act="delete">Delete session</button>'}
-      <button class="btn" data-act="save">Save</button>
+      ${isNew === 'review' ? '<button class="btn danger" data-act="discard">Discard</button>' : isNew === 'manual' ? '<span></span>' : '<button class="btn danger" data-act="delete">Delete session</button>'}
+      <button class="btn primary" data-act="save">Save</button>
     </div>`;
 }
 function wireEditor(sheet, s, { onSave, onDiscard, onDelete }) {
@@ -518,8 +553,8 @@ function renderRecover() {
   const last = A.status === 'stopped' ? A.end : A.beat;
   box.hidden = false;
   box.innerHTML = A.status === 'stopped'
-    ? `<p>You have an unsaved session from ${dayLabel(A.start).toLowerCase()} at ${tod(A.start)}.</p><div class="row"><button class="btn sm" data-rec="review">Review and save</button></div>`
-    : `<p>Your session from ${tod(A.start)} was interrupted. It's paused at ${tod(last)}, so the gap isn't counted.</p><div class="row"><button class="btn sm" data-rec="finish">Finish and save</button><button class="btn ghost sm" data-rec="resume">Keep going</button></div>`;
+    ? `<p>You have an unsaved session from ${dayLabel(A.start).toLowerCase()} at ${tod(A.start)}.</p><div class="row"><button class="btn primary sm" data-rec="review">Review and save</button></div>`
+    : `<p>Your session from ${tod(A.start)} was interrupted. It's paused at ${tod(last)}, so the gap isn't counted.</p><div class="row"><button class="btn primary sm" data-rec="finish">Finish and save</button><button class="btn ghost sm" data-rec="resume">Keep going</button></div>`;
 }
 async function onRecover(act) {
   const A = S.active; if (!A) return;
@@ -545,7 +580,7 @@ async function renderLog() {
   if (S.logMode === 'reels') {
     const withVid = S.sessions.filter(s => s.video);
     if (!withVid.length) { box.innerHTML = `<p class="empty">Timelapses from your sessions will show up here.</p>`; return; }
-    box.innerHTML = `<div class="reels">${withVid.map(s => `<figure class="reel" data-reel="${s.id}" style="margin:0"><video muted playsinline loop preload="metadata"></video><figcaption>${esc(dayLabel(s.start))} · ${dur(sessMs(s))}</figcaption></figure>`).join('')}</div>`;
+    box.innerHTML = `<div class="reels">${withVid.map(s => `<figure class="reel" data-reel="${s.id}"><video muted playsinline loop preload="metadata"></video><figcaption><b>${dur(sessMs(s))}</b><span>${esc(dayLabel(s.start))}</span></figcaption></figure>`).join('')}</div>`;
     for (const s of withVid) {
       const b = await DB.get('videos', s.id), el = $(`[data-reel="${s.id}"] video`, box);
       if (b && el) { el.src = URL.createObjectURL(b); el.addEventListener('loadeddata', () => { el.currentTime = Math.min(1, el.duration / 2 || 0); }, { once: true }); }
@@ -625,8 +660,8 @@ function renderStats() {
 
   const R = 34, C = 2 * Math.PI * R;
   body.innerHTML = `
-    <div class="card goal">
-      <svg viewBox="0 0 84 84" role="img" aria-label="${Math.round(gf * 100)}% of today's goal"><circle cx="42" cy="42" r="${R}" fill="none" stroke="var(--surface-2)" stroke-width="10"/><circle cx="42" cy="42" r="${R}" fill="none" stroke="var(--sponge)" stroke-width="10" stroke-linecap="round" stroke-dasharray="${(C * gf).toFixed(1)} ${C.toFixed(1)}" ${gf > 0.01 ? '' : 'stroke-opacity="0"'} transform="rotate(-90 42 42)"/></svg>
+    <div class="card hero">
+      <svg viewBox="0 0 84 84" role="img" aria-label="${Math.round(gf * 100)}% of today's goal"><circle cx="42" cy="42" r="${R}" fill="none" stroke="var(--soft)" stroke-width="6"/><circle cx="42" cy="42" r="${R}" fill="none" stroke="var(--steel)" stroke-width="6" stroke-linecap="round" stroke-dasharray="${(C * gf).toFixed(1)} ${C.toFixed(1)}" ${gf > 0.01 ? '' : 'stroke-opacity="0"'} transform="rotate(-90 42 42)"/></svg>
       <div><p class="big">${dur(tMs)} of ${S.settings.goalH}h</p><p class="sub" style="margin:2px 0 0">${gf >= 1 ? 'Goal reached today.' : `${dur(goal - tMs)} to go today.`}</p></div>
     </div>
     <div class="kpis">
@@ -657,7 +692,7 @@ function barsSVG(days, byDayTag, tags, goal) {
   const bw = pw / days.length, gap = Math.min(6, bw * 0.25);
   let g = '';
   for (let hh = 0; hh <= maxH; hh += step) g += `<line x1="${L}" x2="${W - 6}" y1="${y(hh * HOUR)}" y2="${y(hh * HOUR)}" stroke="var(--line)" stroke-width="1"/><text x="${L - 6}" y="${y(hh * HOUR) + 4}" text-anchor="end">${hh}h</text>`;
-  g += `<line x1="${L}" x2="${W - 6}" y1="${y(goal)}" y2="${y(goal)}" stroke="var(--sponge)" stroke-width="1.5" stroke-dasharray="4 4"/>`;
+  g += `<line x1="${L}" x2="${W - 6}" y1="${y(goal)}" y2="${y(goal)}" stroke="var(--steel)" stroke-width="1.5" stroke-dasharray="4 4"/>`;
   const every = Math.ceil(days.length / 7);
   days.forEach((d, i) => {
     let acc = 0; const x = L + i * bw + gap / 2, w = Math.max(1, bw - gap);
@@ -678,7 +713,7 @@ function heatSVG(byDay, today0) {
     const col = Math.floor(i / 7), row = i % 7, v = byDay.get(dayKey(t)) || 0, d = new Date(t);
     if (row === 0 && d.getMonth() !== lastMonth) { const first = lastMonth === -1; lastMonth = d.getMonth(); if (!(first && d.getDate() > 14)) g += `<text x="${L + col * (cell + gap)}" y="11">${d.toLocaleDateString([], { month: 'short' })}</text>`; }
     const op = v ? 0.25 + 0.75 * Math.min(1, v / max) : 0;
-    g += `<rect x="${L + col * (cell + gap)}" y="${T + row * (cell + gap)}" width="${cell}" height="${cell}" rx="3" fill="${v ? 'var(--water)' : 'var(--surface-2)'}" fill-opacity="${v ? op.toFixed(2) : 1}"><title>${d.toLocaleDateString()} ${dur(v)}</title></rect>`;
+    g += `<rect x="${L + col * (cell + gap)}" y="${T + row * (cell + gap)}" width="${cell}" height="${cell}" rx="3" fill="${v ? 'var(--steel)' : 'var(--soft)'}" fill-opacity="${v ? op.toFixed(2) : 1}"><title>${d.toLocaleDateString()} ${dur(v)}</title></rect>`;
   }
   const W = L + weeks * (cell + gap), H = T + 7 * (cell + gap);
   return `<svg class="heat" viewBox="0 0 ${W} ${H}" role="img" aria-label="Calendar heatmap of daily study time">${g}</svg>`;
@@ -686,7 +721,7 @@ function heatSVG(byDay, today0) {
 function hoursSVG(byHour) {
   const W = 360, H = 130, B = 20, T = 6, bw = W / 24, max = Math.max(1, ...byHour);
   let g = '';
-  byHour.forEach((v, h) => { const bh = v / max * (H - B - T); g += `<rect x="${(h * bw + 2).toFixed(1)}" y="${(H - B - bh).toFixed(1)}" width="${(bw - 4).toFixed(1)}" height="${Math.max(v ? 2 : 0, bh).toFixed(1)}" rx="3" fill="var(--sponge)"><title>${fmtHour(h)} ${dur(v)}</title></rect>`; if (h % 6 === 3) g += `<text x="${(h * bw + bw / 2).toFixed(1)}" y="${H - 5}" text-anchor="middle">${fmtHour(h).replace(/\s/g, '').toLowerCase()}</text>`; });
+  byHour.forEach((v, h) => { const bh = v / max * (H - B - T); g += `<rect x="${(h * bw + 2).toFixed(1)}" y="${(H - B - bh).toFixed(1)}" width="${(bw - 4).toFixed(1)}" height="${Math.max(v ? 2 : 0, bh).toFixed(1)}" rx="3" fill="var(--steel)"><title>${fmtHour(h)} ${dur(v)}</title></rect>`; if (h % 6 === 3) g += `<text x="${(h * bw + bw / 2).toFixed(1)}" y="${H - 5}" text-anchor="middle">${fmtHour(h).replace(/\s/g, '').toLowerCase()}</text>`; });
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Study time by hour of day">${g}</svg>`;
 }
 
@@ -703,7 +738,7 @@ async function renderYou() {
     <div class="card">
       <h2>Recording</h2>
       <div class="set"><label for="sGoal">Daily goal (hours)</label><input id="sGoal" type="number" min="0.5" max="16" step="0.5" value="${st.goalH}" style="width:90px"></div>
-      <div class="set"><label for="sDim">Dim screen after</label><select id="sDim">${[[0, 'Never'], [10, '10 seconds'], [30, '30 seconds'], [60, '1 minute'], [180, '3 minutes']].map(([v, l]) => `<option value="${v}" ${v == st.dimAfter ? 'selected' : ''}>${l}</option>`).join('')}</select><small>The screen goes black with a faint clock so the camera keeps running. Keep Sponge open: locking the phone stops the camera.</small></div>
+      <div class="set"><label for="sDim">Dim after starting</label><select id="sDim">${[[0, 'Never'], [3, '3 seconds'], [5, '5 seconds'], [10, '10 seconds'], [30, '30 seconds'], [60, '1 minute']].map(([v, l]) => `<option value="${v}" ${v == st.dimAfter ? 'selected' : ''}>${l}</option>`).join('')}</select><small>After you start (or tap the screen), Sponge waits this long, counts down 3, 2, 1, then goes black with a faint clock. Browsers can't change your phone's brightness setting, so pure black is the closest thing: on an OLED iPhone, black pixels are switched off. Keep Sponge open, since locking the phone stops the camera.</small></div>
       <div class="set"><label for="sCap">Longest timelapse</label><select id="sCap">${[30, 60, 90].map(v => `<option value="${v}" ${v == st.capSec ? 'selected' : ''}>${v} seconds</option>`).join('')}</select><small>Long sessions speed up so the video never runs past this.</small></div>
       <div class="set"><label for="sOverlay">Show timer and tag on video</label><input id="sOverlay" class="toggle" type="checkbox" ${st.overlay ? 'checked' : ''}></div>
       <div class="set"><label for="sMirror">Mirror front camera</label><input id="sMirror" class="toggle" type="checkbox" ${st.mirror ? 'checked' : ''}></div>
@@ -713,7 +748,7 @@ async function renderYou() {
       <p class="privacy">Sponge has no account and no server. Sessions, tags and timelapses are stored only in this browser on this device. Clearing your browser data erases them, so export a backup now and then.</p>
       <div class="row"><button class="btn ghost sm" data-act="export">Export backup</button><label class="btn ghost sm" style="cursor:pointer">Import backup<input type="file" accept="application/json" id="importFile" hidden></label></div>
       <p class="sub">${esc(est)}. Backups include sessions and tags, not videos.</p>
-      <div class="row" style="margin-top:12px"><button class="btn stop sm" data-act="wipe">Erase everything</button></div>
+      <div class="row" style="margin-top:12px"><button class="btn danger sm" data-act="wipe">Erase everything</button></div>
     </div>`;
 }
 function openColorPicker(tid) {
@@ -743,18 +778,19 @@ async function importData(file) {
 function bind() {
   $$('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
   $('#camOn').onclick = startCamera;
-  $('#noCam').onclick = () => { cam.off = true; $('#camOff').innerHTML = '<p>Timing without video. Tap below to turn the camera on.</p><button class="btn" id="camOn2">Turn on camera</button>'; $('#camOn2').onclick = () => { $('#camOff').innerHTML = ''; startCamera(); }; toast('Timing only. No video this session.'); };
-  $('#flip').onclick = () => { S.settings.facing = S.settings.facing === 'user' ? 'environment' : 'user'; saveSettings(); startCamera(); };
-  $('#spongeBtn').onclick = async () => {
+  $('#noCam').onclick = () => { cam.off = true; $('#camOff').hidden = true; toast('Timing only. Tap the camera button to turn video on.'); };
+  $('#flip').onclick = () => { if (cam.off || !cam.ready) { startCamera(); return; } S.settings.facing = S.settings.facing === 'user' ? 'environment' : 'user'; saveSettings(); startCamera(); };
+  $('#shutter').onclick = async () => {
     const A = S.active;
     if (A) { A._recovered = false; renderRecover(); }
     if (!A) { if (!cam.ready && !cam.off && navigator.mediaDevices?.getUserMedia) await startCamera(); startSession(); }
     else if (A.status === 'rec') pauseSession(); else if (A.status === 'paused') resumeSession(); else openReview(A);
   };
-  $('#stopBtn').onclick = finishSession;
+  $('#finish').onclick = finishSession;
   $('#dimBtn').onclick = dim;
   $('#dim').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); undim(); armDim(); });
-  document.addEventListener('pointerdown', e => { if (S.active?.status === 'rec' && !e.target.closest('#dim')) armDim(); }, { passive: true });
+  $('#countdown').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); cancelCountdown(); armDim(); });
+  document.addEventListener('pointerdown', e => { if (S.active?.status === 'rec' && !e.target.closest('#dim,#countdown')) armDim(); }, { passive: true });
   $('#tagbar').addEventListener('click', async e => {
     const c = e.target.closest('[data-tag]'); if (c) { switchTag(c.dataset.tag); return; }
     if (e.target.closest('[data-addtag]')) { showTab('you'); setTimeout(() => $('[data-act=newtag]')?.click(), 50); }
@@ -807,7 +843,8 @@ async function boot() {
   try {
     S.settings = { ...DEFAULT_SETTINGS, ...(await DB.get('kv', 'settings') || {}) };
     S.tags = (await DB.get('kv', 'tags')) || DEFAULT_TAGS.map(t => ({ ...t }));
-    if (!(await DB.get('kv', 'tags'))) await saveTags();
+    let mig = false; for (const t of S.tags) if (OLD_TO_NEW[t.color]) { t.color = OLD_TO_NEW[t.color]; mig = true; }
+    if (mig || !(await DB.get('kv', 'tags'))) await saveTags();
     S.sessions = (await DB.all('sessions')).sort((a, b) => b.start - a.start);
     S.curTag = (await DB.get('kv', 'curTag')) || S.tags[0]?.id || '';
     const act = await DB.get('kv', 'active');
@@ -819,7 +856,7 @@ async function boot() {
     console.error(e); toast('Storage is unavailable in this browser mode, so nothing will be saved.', 6000);
   }
   renderTagbar(); syncRecordUI(); renderRecover();
-  if (navigator.mediaDevices?.getUserMedia == null) { $('#camOff p').textContent = 'This browser cannot open the camera here. Open Sponge over https in Safari or Chrome.'; $('#camOn').hidden = true; }
+  if (navigator.mediaDevices?.getUserMedia == null) { $('#camOffMsg').textContent = 'This browser cannot open the camera here. Open Sponge over https in Safari or Chrome.'; $('#camOn').hidden = true; }
   else if (navigator.permissions?.query) {
     try { const p = await navigator.permissions.query({ name: 'camera' }); if (p.state === 'granted') startCamera(); } catch {}
   }
