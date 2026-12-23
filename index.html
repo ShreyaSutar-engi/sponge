@@ -26,6 +26,8 @@
   <section class="view record" id="view-record" data-view="record" aria-label="Record">
     <div class="cam" id="cam">
       <video id="video" playsinline muted autoplay></video>
+      <canvas id="fx" aria-hidden="true"></canvas>
+      <canvas id="preview" hidden aria-label="Timelapse so far"></canvas>
       <div class="scrim top-scrim"></div>
       <div class="scrim bottom-scrim"></div>
     </div>
@@ -36,6 +38,7 @@
     </div>
 
     <div class="rec-mid">
+      <div class="pill preview-pill" id="previewPill" hidden>Timelapse so far</div>
       <div class="rec-badge pill" id="recBadge" hidden><span class="dot"></span><span id="recBadgeText">Recording</span></div>
       <div class="recover glass" id="recover" hidden></div>
       <div class="cam-off" id="camOff">
@@ -50,7 +53,7 @@
         <div class="kicker" id="kicker">Ready</div>
         <div class="timer" id="timer">0:00:00</div>
       </div>
-      <div class="tagbar" id="tagbar" role="radiogroup" aria-label="What are you working on?"></div>
+      <div class="fxstrip" id="fxStrip" hidden role="radiogroup" aria-label="Filter"></div>
       <div class="controls">
         <button class="round" id="flip" aria-label="Switch camera">
           <svg viewBox="0 0 24 24"><path d="M3.5 8.5h3l1.8-2.2h7.4l1.8 2.2h3v10h-17z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M9 13.2a3 3 0 0 1 5.3-1.9M15 12.8a3 3 0 0 1-5.3 1.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M14.6 9.6l-.3 1.9 1.9.1M9.4 16.4l.3-1.9-1.9-.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -59,7 +62,10 @@
           <svg class="goal-ring" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" class="track"/><circle cx="50" cy="50" r="46" class="fill" id="goalArc"/></svg>
           <span class="core"></span>
         </button>
-        <button class="round" id="finish" aria-label="Finish session" disabled>
+        <button class="round" id="fxBtn" aria-label="Filters" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><circle cx="9" cy="10" r="5.2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="15" cy="10" r="5.2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="15" r="5.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+        </button>
+        <button class="round" id="finish" aria-label="Finish session" hidden>
           <svg viewBox="0 0 24 24"><path d="M5.5 12.5l4.2 4.2 8.8-9.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
       </div>
@@ -67,6 +73,18 @@
     </div>
 
     <div class="countdown" id="countdown" hidden aria-live="assertive"><span class="label">Dimming in</span><span class="num" id="countNum">3</span><span class="label">Tap to cancel</span></div>
+  </section>
+
+  <!-- WEEK -->
+  <section class="view page" id="view-week" data-view="week" aria-label="Week" hidden>
+    <div class="view-head">
+      <h1>Week</h1>
+      <div class="seg" role="tablist" aria-label="Week view">
+        <button role="tab" aria-selected="true" data-wmode="week">Tasks</button>
+        <button role="tab" aria-selected="false" data-wmode="cal">Calendar</button>
+      </div>
+    </div>
+    <div id="weekBody"></div>
   </section>
 
   <!-- LOG -->
@@ -104,6 +122,7 @@
 
 <nav class="tabs glass" aria-label="Sections">
   <button data-tab="record" aria-current="page"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="3.4" fill="currentColor"/></svg><span>Record</span></button>
+  <button data-tab="week"><svg viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4 10h16M8.5 3.5v3.5M15.5 3.5v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M8.5 14.5l2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Week</span></button>
   <button data-tab="log"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span>Log</span></button>
   <button data-tab="stats"><svg viewBox="0 0 24 24"><path d="M6 18V12M10.7 18V7M15.3 18v-5M20 18V9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>Stats</span></button>
   <button data-tab="you"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 3.5v2.6M12 17.9v2.6M3.5 12h2.6M17.9 12h2.6M6 6l1.8 1.8M16.2 16.2L18 18M6 18l1.8-1.8M16.2 7.8L18 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span>Settings</span></button>

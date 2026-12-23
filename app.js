@@ -21,7 +21,7 @@ const dayLabel = t => {
   return new Date(t).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 };
 // Muted tag colors that sit on PandaWare navy: steel blue first, then soft companions at the same lightness.
-const PALETTE = ['#86aee0', '#9cc3b0', '#d4b98c', '#b7a6d9', '#d9a0a8', '#8fc4cf', '#c3d0da', '#7d93ab'];
+const PALETTE = ['#86aee0', '#9cc3b0', '#d4b98c', '#b7a6d9', '#d9a0a8', '#8fc4cf', '#c3d0da', '#7d93ab', '#a9c98f', '#e0a985'];
 const OLD_PALETTE = ['#E3A72F', '#D9604F', '#3E8E6A', '#2F7F8A', '#7A63C4', '#C9568E', '#A9874F', '#5E7882'];
 const OLD_TO_NEW = { '#E3A72F': '#d4b98c', '#D9604F': '#d9a0a8', '#3E8E6A': '#9cc3b0', '#2F7F8A': '#86aee0', '#7A63C4': '#b7a6d9', '#C9568E': '#d9a0a8', '#A9874F': '#d4b98c', '#5E7882': '#7d93ab' };
 
@@ -62,7 +62,7 @@ const DB = (() => {
 const frameKey = (sid, i) => `${sid}:${pad(i, 7)}`;
 
 // ---------- state ----------
-const DEFAULT_SETTINGS = { goalH: 4, dimAfter: 5, capSec: 60, overlay: true, facing: 'user', mirror: true };
+const DEFAULT_SETTINGS = { goalH: 4, dimAfter: 5, capSec: 60, overlay: true, facing: 'user', mirror: true, filter: 'none' };
 const DEFAULT_TAGS = [
   { id: 't1', name: 'Calc', color: PALETTE[0] },
   { id: 't2', name: 'Physics', color: PALETTE[3] },
@@ -70,10 +70,15 @@ const DEFAULT_TAGS = [
   { id: 't4', name: 'Writing', color: PALETTE[4] },
   { id: 't5', name: 'Reading', color: PALETTE[1] },
 ];
-const S = { ver: 0, settings: { ...DEFAULT_SETTINGS }, tags: [], sessions: [], active: null, curTag: null, tab: 'record', logMode: 'sessions', range: '7' };
+const S = { ver: 0, settings: { ...DEFAULT_SETTINGS }, tags: [], sessions: [], active: null, curTag: null, tab: 'record', logMode: 'sessions', range: '7',
+  tasks: [], events: [], goals: {}, wk: 0, wmode: 'week', calMonth: null, calDay: null };
 const tagById = id => S.tags.find(t => t.id === id) || { id: '', name: 'Untagged', color: '#8a9aa8' };
 const saveSettings = () => DB.put('kv', S.settings, 'settings');
 const saveTags = () => DB.put('kv', S.tags, 'tags');
+const saveTasks = () => DB.put('kv', S.tasks, 'tasks');
+const saveEvents = () => DB.put('kv', S.events, 'events');
+const saveGoals = () => DB.put('kv', S.goals, 'goals');
+const taskById = id => S.tasks.find(t => t.id === id);
 
 // ---------- UI primitives ----------
 function toast(msg, ms = 2600) {
@@ -101,7 +106,8 @@ function showTab(tab) {
   $$('.tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   $$('.view').forEach(v => v.hidden = v.dataset.view !== tab);
   document.body.classList.toggle('on-record', tab === 'record');
-  if (tab === 'record') armDim(); else { disarmDim(); cancelCountdown(); }
+  if (tab === 'record') { armDim(); fxLoop(); } else { disarmDim(); cancelCountdown(); }
+  if (tab === 'week') renderWeek();
   if (tab === 'log') renderLog();
   if (tab === 'stats') renderStats();
   if (tab === 'you') renderYou();
@@ -159,7 +165,7 @@ async function startCamera() {
     video.classList.add('live');
     await video.play().catch(() => {});
     cam.ready = true; cam.off = false;
-    $('#camOff').hidden = true;
+    $('#camOff').hidden = true; applyLiveFilter();
     cam.stream.getVideoTracks()[0].addEventListener('ended', () => { cam.ready = false; });
   } catch (e) {
     cam.ready = false;
@@ -191,13 +197,16 @@ async function captureFrame() {
     const x = c.getContext('2d');
     // cover-fit camera into the fixed frame size
     const vw = video.videoWidth, vh = video.videoHeight, k = Math.max(w / vw, h / vh);
+    const F = filterDef(), face = F.face ? await faceForCapture() : null;
     x.save();
     if (S.settings.facing === 'user' && S.settings.mirror) { x.translate(w, 0); x.scale(-1, 1); }
+    if (F.ops && canvasFilter()) x.filter = cssFilter(F.ops);
     x.drawImage(video, (w - vw * k) / 2, (h - vh * k) / 2, vw * k, vh * k);
+    x.filter = 'none';
+    if (face) { x.translate((w - vw * k) / 2, (h - vh * k) / 2); x.scale(k, k); drawFace(x, face, F.face); }
     x.restore();
-    if (S.settings.overlay) {
-      drawOverlay(x, w, h, sessMs(A), tagById(S.curTag));
-    }
+    if (F.ops && !canvasFilter()) applyMatrix(x, w, h, F.ops);
+    if (S.settings.overlay) drawOverlay(x, w, h, sessMs(A));
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.62));
     if (!blob || !S.active || S.active.id !== A.id) return;
     const idx = A.nextIdx++;
@@ -215,7 +224,7 @@ async function captureFrame() {
   finally { cap.busy = false; }
 }
 // Latent-style caption: small tracked tag, big serif time, wordmark. Centered near the bottom.
-function drawOverlay(x, w, h, ms, tg) {
+function drawOverlay(x, w, h, ms) {
   const u = Math.min(w, h) / 100, cx = w / 2;
   const g = x.createLinearGradient(0, h * 0.62, 0, h);
   g.addColorStop(0, 'rgba(4,6,8,0)'); g.addColorStop(1, 'rgba(4,6,8,.72)');
@@ -225,11 +234,6 @@ function drawOverlay(x, w, h, ms, tg) {
   const s = Math.floor(ms / 1000), hh = Math.floor(s / 3600), mm = Math.floor(s / 60) % 60;
   const big = hh ? `${hh}h ${pad(mm)}m` : `${mm}m ${pad(s % 60)}s`;
   const yBig = h - u * 22;
-  x.fillStyle = 'rgba(227,235,242,.78)';
-  x.font = `600 ${u * 3.1}px -apple-system, Helvetica, Arial, sans-serif`;
-  if ('letterSpacing' in x) x.letterSpacing = `${u * 0.7}px`;
-  x.fillText((tg.name || '').toUpperCase(), cx, yBig - u * 13.5);
-  if ('letterSpacing' in x) x.letterSpacing = '0px';
   x.fillStyle = '#e3ebf2';
   x.font = `400 ${u * 13}px "Times New Roman", Times, Tinos, serif`;
   x.fillText(big, cx, yBig);
@@ -255,32 +259,22 @@ function persistActive(force) {
   return DB.put('kv', S.active, 'active');
 }
 function startSession() {
-  if (!S.curTag) S.curTag = S.tags[0]?.id || '';
   const now = Date.now();
-  S.active = { id: uid(), start: now, segments: [{ tag: S.curTag, start: now, end: null }], status: 'rec', kept: [], nextIdx: 0, interval: 1000, size: null, video: !cam.off && cam.ready, beat: now };
+  closeFxStrip();
+  S.active = { id: uid(), start: now, segments: [{ tag: '', start: now, end: null }], status: 'rec', kept: [], nextIdx: 0, interval: 1000, size: null, video: !cam.off && cam.ready, beat: now };
   lockWake(); persistActive(true); startTicking(); armDim(); syncRecordUI();
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 }
 function pauseSession() {
   const A = S.active; if (!A || A.status !== 'rec') return;
   const g = A.segments.at(-1); g.end = Date.now(); A.status = 'paused';
-  persistActive(true); syncRecordUI(); disarmDim(); cancelCountdown();
+  persistActive(true); syncRecordUI(); disarmDim(); cancelCountdown(); startPreview();
 }
 function resumeSession() {
   const A = S.active; if (!A || A.status !== 'paused') return;
-  A.segments.push({ tag: S.curTag, start: Date.now(), end: null }); A.status = 'rec';
+  stopPreview();
+  A.segments.push({ tag: '', start: Date.now(), end: null }); A.status = 'rec';
   lockWake(); persistActive(true); startTicking(); syncRecordUI(); armDim();
-}
-function switchTag(id) {
-  S.curTag = id; DB.put('kv', id, 'curTag');
-  const A = S.active;
-  if (A && A.status === 'rec') {
-    const g = A.segments.at(-1), now = Date.now();
-    if (now - g.start < 20000) g.tag = id; // just started: retag instead of splitting
-    else if (g.tag !== id) { g.end = now; A.segments.push({ tag: id, start: now, end: null }); }
-    persistActive(true);
-  }
-  renderTagbar(); syncRecordUI();
 }
 async function finishSession() {
   const A = S.active; if (!A) return;
@@ -288,7 +282,7 @@ async function finishSession() {
   A.status = 'stopped'; A.end = A.segments.at(-1).end;
   A.segments = A.segments.filter(g => g.end - g.start >= 1000);
   await persistActive(true);
-  stopTicking(); disarmDim(); cancelCountdown(); undim(); unlockWake(); syncRecordUI();
+  stopTicking(); disarmDim(); cancelCountdown(); undim(); unlockWake(); stopPreview(); syncRecordUI();
   openReview(A);
 }
 
@@ -325,15 +319,16 @@ function syncRecordUI() {
   const sh = $('#shutter');
   sh.classList.toggle('live', live); sh.classList.toggle('paused', paused);
   sh.setAttribute('aria-label', live ? 'Pause session' : paused ? 'Resume session' : st === 'stopped' ? 'Review session' : 'Start session');
-  $('#finish').disabled = !(live || paused);
+  $('#finish').hidden = !(live || paused);
+  $('#fxBtn').hidden = !!(live || paused);
+  document.body.classList.toggle('rec-live', live);
   $('#dimBtn').hidden = !live;
   $('#recBadge').hidden = !(live || paused);
   $('#recBadge').classList.toggle('paused', paused);
   $('#recBadgeText').textContent = paused ? 'Paused' : (A?.video ? 'Recording timelapse' : 'Timing');
   $('#flip').disabled = !!(live || paused);
-  const tg = tagById(S.curTag);
-  $('#kicker').textContent = live ? tg.name : paused ? `Paused · ${tg.name}` : st === 'stopped' ? 'Unsaved session' : tg.name;
-  $('#dimTag').textContent = tg.name;
+  $('#kicker').textContent = live ? 'Recording' : paused ? 'Paused' : st === 'stopped' ? 'Unsaved session' : 'Ready';
+  $('#dimTag').textContent = '';
   paintClock();
 }
 
@@ -360,10 +355,238 @@ function dim() {
   $('#dim').hidden = false; moveDimClock(); paintClock();
   clearInterval(dimMoveT); dimMoveT = setInterval(moveDimClock, 60000); // drift to avoid burn-in
 }
-function undim() { $('#dim').hidden = true; clearInterval(dimMoveT); }
+function undim() { $('#dim').hidden = true; clearInterval(dimMoveT); fxLoop(); }
 function moveDimClock() {
   const c = $('#dimClock');
   c.style.left = (10 + Math.random() * 55) + 'vw'; c.style.top = (15 + Math.random() * 60) + 'vh';
+}
+
+
+// ---------- pause preview: play the timelapse so far ----------
+const pv = { on: false, list: [], idx: 0, queue: [], loading: false, timer: null, sid: null, gen: 0 };
+function startPreview() {
+  const A = S.active; stopPreview();
+  if (!A || A.kept.length < 2) return;
+  const n = A.kept.length, step = Math.max(1, Math.ceil(n / 450));
+  pv.list = A.kept.filter((_, i) => i % step === 0); pv.idx = 0; pv.queue = []; pv.sid = A.id; pv.on = true; const gen = ++pv.gen;
+  const c = $('#preview'); c.hidden = false; $('#previewPill').hidden = false;
+  const x = c.getContext('2d');
+  const fill = async () => {
+    if (pv.loading) return; pv.loading = true;
+    try {
+      while (pv.on && gen === pv.gen && pv.queue.length < 8) {
+        const i = pv.idx; pv.idx = (pv.idx + 1) % pv.list.length;
+        const b = await DB.get('frames', frameKey(pv.sid, pv.list[i]));
+        if (b) pv.queue.push({ bmp: await createImageBitmap(b), last: i === pv.list.length - 1 });
+      }
+    } finally { pv.loading = false; }
+  };
+  let hold = 0;
+  const tick = () => {
+    if (!pv.on || gen !== pv.gen) return;
+    const f = pv.queue.shift();
+    if (f) {
+      if (c.width !== f.bmp.width) { c.width = f.bmp.width; c.height = f.bmp.height; }
+      x.drawImage(f.bmp, 0, 0); f.bmp.close();
+      hold = f.last ? 700 : 0;
+    }
+    fill();
+    pv.timer = setTimeout(tick, hold || 1000 / 24);
+  };
+  fill().then(tick);
+}
+function stopPreview() {
+  pv.on = false; pv.gen++; clearTimeout(pv.timer);
+  for (const f of pv.queue) f.bmp.close(); pv.queue = [];
+  $('#preview').hidden = true; $('#previewPill').hidden = true;
+}
+
+// ---------- filters ----------
+const FILTERS = [
+  { id: 'none', name: 'Normal' },
+  { id: 'warm', name: 'Warm', ops: [['sepia', .22], ['saturate', 1.25], ['contrast', 1.05], ['brightness', 1.03]] },
+  { id: 'cool', name: 'Cool', ops: [['saturate', .85], ['hue-rotate', -14], ['contrast', 1.06], ['brightness', 1.02]] },
+  { id: 'mono', name: 'Mono', ops: [['grayscale', 1], ['contrast', 1.18]] },
+  { id: 'film', name: 'Film', ops: [['sepia', .35], ['contrast', .9], ['brightness', 1.07], ['saturate', .85]] },
+  { id: 'dream', name: 'Dreamy', ops: [['saturate', 1.35], ['brightness', 1.08], ['contrast', .88], ['hue-rotate', -8]] },
+  { id: 'puppy', name: 'Puppy', face: 'puppy' },
+  { id: 'kitty', name: 'Kitty', face: 'kitty' },
+];
+const filterDef = () => FILTERS.find(f => f.id === S.settings.filter) || FILTERS[0];
+const cssFilter = ops => ops.map(([n, v]) => `${n}(${v}${n === 'hue-rotate' ? 'deg' : ''})`).join(' ');
+let _canF = null;
+function canvasFilter() { // real support check: draw red through grayscale and read it back
+  if (_canF !== null) return _canF;
+  try { const c = document.createElement('canvas'); c.width = c.height = 2; const x = c.getContext('2d', { willReadFrequently: true });
+    x.filter = 'grayscale(1)'; x.fillStyle = '#f00'; x.fillRect(0, 0, 2, 2); const d = x.getImageData(0, 0, 1, 1).data; _canF = Math.abs(d[0] - d[1]) < 20;
+  } catch { _canF = false; }
+  return _canF;
+}
+function opMatrix(n, v) { // 3x4 affine color matrices from the Filter Effects spec
+  const id = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]];
+  if (n === 'brightness') return [[v, 0, 0, 0], [0, v, 0, 0], [0, 0, v, 0]];
+  if (n === 'contrast') { const o = (0.5 - 0.5 * v) * 255; return [[v, 0, 0, o], [0, v, 0, o], [0, 0, v, o]]; }
+  if (n === 'grayscale') { const g = 1 - v; return [[.2126 + .7874 * g, .7152 - .7152 * g, .0722 - .0722 * g, 0], [.2126 - .2126 * g, .7152 + .2848 * g, .0722 - .0722 * g, 0], [.2126 - .2126 * g, .7152 - .7152 * g, .0722 + .9278 * g, 0]]; }
+  if (n === 'sepia') { const g = 1 - v; return [[.393 + .607 * g, .769 - .769 * g, .189 - .189 * g, 0], [.349 - .349 * g, .686 + .314 * g, .168 - .168 * g, 0], [.272 - .272 * g, .534 - .534 * g, .131 + .869 * g, 0]]; }
+  if (n === 'saturate') return [[.213 + .787 * v, .715 - .715 * v, .072 - .072 * v, 0], [.213 - .213 * v, .715 + .285 * v, .072 - .072 * v, 0], [.213 - .213 * v, .715 - .715 * v, .072 + .928 * v, 0]];
+  if (n === 'hue-rotate') { const a = v * Math.PI / 180, c = Math.cos(a), s = Math.sin(a); return [[.213 + c * .787 - s * .213, .715 - c * .715 - s * .715, .072 - c * .072 + s * .928, 0], [.213 - c * .213 + s * .143, .715 + c * .285 + s * .140, .072 - c * .072 - s * .283, 0], [.213 - c * .213 - s * .787, .715 - c * .715 + s * .715, .072 + c * .928 + s * .072, 0]]; }
+  return id;
+}
+function composeOps(ops) {
+  let M = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]];
+  for (const [n, v] of ops) { const A = opMatrix(n, v); M = A.map(r => [0, 1, 2, 3].map(j => r[0] * M[0][j] + r[1] * M[1][j] + r[2] * M[2][j] + (j === 3 ? r[3] : 0))); }
+  return M;
+}
+function applyMatrix(x, w, h, ops) {
+  const M = composeOps(ops), img = x.getImageData(0, 0, w, h), d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    d[i] = M[0][0] * r + M[0][1] * g + M[0][2] * b + M[0][3];
+    d[i + 1] = M[1][0] * r + M[1][1] * g + M[1][2] * b + M[1][3];
+    d[i + 2] = M[2][0] * r + M[2][1] * g + M[2][2] * b + M[2][3];
+  }
+  x.putImageData(img, 0, 0);
+}
+function applyLiveFilter() {
+  const F = filterDef();
+  video.style.filter = F.ops ? cssFilter(F.ops) : '';
+  if (F.face) loadFace(); else clearFx();
+  fxLoop();
+}
+function renderFxStrip() {
+  const icon = id => id === 'puppy' ? '<svg viewBox="0 0 32 32"><path d="M6 9c2-4 6-4 7-1l-1 9c-3 1-6-2-6-8zM26 9c-2-4-6-4-7-1l1 9c3 1 6-2 6-8z" fill="#9a6a48"/><ellipse cx="16" cy="20" rx="4" ry="3" fill="#1b1b1b"/><path d="M14 24c0 4 4 4 4 0z" fill="#e88a9a"/></svg>'
+    : id === 'kitty' ? '<svg viewBox="0 0 32 32"><path d="M7 14L9 4l7 6zM25 14L23 4l-7 6z" fill="#5d6670"/><path d="M14.5 19h3l-1.5 2z" fill="#e88a9a"/><path d="M12 20H4M12 22l-7 2M20 20h8M20 22l7 2" stroke="#e3ebf2" stroke-width="1" stroke-linecap="round"/></svg>' : '';
+  $('#fxStrip').innerHTML = FILTERS.map(f => `<button class="fxchip" role="radio" aria-checked="${f.id === S.settings.filter}" data-fx="${f.id}"><span class="sw" ${f.ops ? `style="filter:${cssFilter(f.ops)}"` : ''}>${f.face ? icon(f.id) : f.id === 'none' ? 'Aa' : '<i></i>'}</span>${f.name}</button>`).join('');
+}
+function toggleFxStrip() {
+  const open = $('#fxStrip').hidden; $('#fxStrip').hidden = !open; $('#fxBtn').setAttribute('aria-expanded', open);
+  if (open) renderFxStrip();
+}
+function closeFxStrip() { $('#fxStrip').hidden = true; $('#fxBtn').setAttribute('aria-expanded', 'false'); }
+
+// ---------- face stickers (on-device, face-api tiny models) ----------
+const fx = { lib: null, loading: null, last: null, lastT: 0, raf: 0, busy: false, lastDet: 0 };
+function loadFace() {
+  if (fx.lib) return Promise.resolve(fx.lib);
+  if (fx.loading) return fx.loading;
+  fx.loading = new Promise((res, rej) => {
+    const sc = document.createElement('script'); sc.src = 'vendor/faceapi/face-api.js';
+    sc.onload = async () => {
+      try {
+        const F = window.faceapi;
+        await F.nets.tinyFaceDetector.loadFromUri('vendor/faceapi');
+        await F.nets.faceLandmark68Net.loadFromUri('vendor/faceapi');
+        fx.lib = F; res(F); fxLoop();
+      } catch (e) { fx.loading = null; rej(e); }
+    };
+    sc.onerror = () => { fx.loading = null; rej(new Error('face-api load failed')); };
+    document.head.appendChild(sc);
+  });
+  fx.loading.catch(e => { console.warn(e); toast('Face filters could not load on this device.'); });
+  return fx.loading;
+}
+async function detectFace() {
+  if (!fx.lib || !cam.ready || video.readyState < 2) return null;
+  const F = fx.lib;
+  try {
+    const r = await F.detectSingleFace(video, new F.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 })).withFaceLandmarks();
+    if (!r) return null;
+    const pts = r.landmarks.positions.map(p => ({ x: p.x, y: p.y }));
+    if (fx.last && Date.now() - fx.lastT < 400) pts.forEach((p, i) => { p.x = fx.last[i].x * 0.45 + p.x * 0.55; p.y = fx.last[i].y * 0.45 + p.y * 0.55; });
+    fx.last = pts; fx.lastT = Date.now();
+    return pts;
+  } catch (e) { return null; }
+}
+async function faceForCapture() {
+  if (!fx.lib) { try { await loadFace(); } catch { return null; } }
+  if (fx.last && Date.now() - fx.lastT < 350) return fx.last;
+  return (await detectFace()) || (fx.last && Date.now() - fx.lastT < 1500 ? fx.last : null);
+}
+function clearFx() { const c = $('#fx'); c.getContext('2d').clearRect(0, 0, c.width, c.height); fx.last = null; }
+function fxLoop() {
+  cancelAnimationFrame(fx.raf);
+  const F = filterDef();
+  if (!F.face || !fx.lib) return;
+  const c = $('#fx'), x = c.getContext('2d');
+  const step = async () => {
+    if (filterDef().face !== F.face || S.tab !== 'record' || !$('#dim').hidden || document.hidden || !cam.ready) { x.clearRect(0, 0, c.width, c.height); return; }
+    const W = c.clientWidth, H = c.clientHeight, dpr = Math.min(2, devicePixelRatio || 1);
+    if (c.width !== Math.round(W * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+    if (!fx.busy && Date.now() - fx.lastDet > 70) { fx.busy = true; fx.lastDet = Date.now(); detectFace().finally(() => { fx.busy = false; }); }
+    x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height);
+    const pts = fx.last && Date.now() - fx.lastT < 600 ? fx.last : null;
+    if (pts && video.videoWidth) {
+      const vw = video.videoWidth, vh = video.videoHeight, k = Math.max(W / vw, H / vh);
+      x.scale(dpr, dpr);
+      if (S.settings.facing === 'user' && S.settings.mirror) { x.translate(W, 0); x.scale(-1, 1); }
+      x.translate((W - vw * k) / 2, (H - vh * k) / 2); x.scale(k, k);
+      drawFace(x, pts, F.face);
+    }
+    fx.raf = requestAnimationFrame(step);
+  };
+  fx.raf = requestAnimationFrame(step);
+}
+const avgPt = (P, a, b) => { let x = 0, y = 0; for (let i = a; i <= b; i++) { x += P[i].x; y += P[i].y; } const n = b - a + 1; return { x: x / n, y: y / n }; };
+// Draws in video-pixel space. Local frame: origin between the eyes, x along the eye line, 1 unit = face width.
+function drawFace(x, P, kind) {
+  const le = avgPt(P, 36, 41), re = avgPt(P, 42, 47);
+  const c = { x: (le.x + re.x) / 2, y: (le.y + re.y) / 2 };
+  const ang = Math.atan2(re.y - le.y, re.x - le.x);
+  const u = 2.2 * Math.hypot(re.x - le.x, re.y - le.y) || 1; // eye spacing is steadier than the jawline
+  const L = p => { const dx = p.x - c.x, dy = p.y - c.y, ca = Math.cos(-ang), sa = Math.sin(-ang); return { x: (dx * ca - dy * sa) / u, y: (dx * sa + dy * ca) / u }; };
+  const nose = L(P[30]), mTop = L(P[62]), mBot = L(P[66]), chin = L(P[8]);
+  const open = (mBot.y - mTop.y) / Math.max(.05, chin.y);
+  x.save(); x.translate(c.x, c.y); x.rotate(ang); x.scale(u, u);
+  x.lineJoin = 'round'; x.lineCap = 'round';
+  if (kind === 'puppy') {
+    for (const sgn of [-1, 1]) { // floppy ears
+      x.save(); x.scale(sgn, 1); x.translate(.158, -.238); x.scale(.68, .68);
+      x.beginPath(); x.moveTo(.18, -.62);
+      x.bezierCurveTo(.42, -.82, .74, -.66, .70, -.30);
+      x.bezierCurveTo(.68, -.02, .60, .16, .50, .14);
+      x.bezierCurveTo(.40, .12, .38, -.10, .36, -.30);
+      x.bezierCurveTo(.33, -.46, .26, -.52, .18, -.62); x.closePath();
+      x.fillStyle = '#8b5a3c'; x.fill();
+      x.beginPath(); x.moveTo(.30, -.56);
+      x.bezierCurveTo(.48, -.66, .64, -.52, .61, -.28);
+      x.bezierCurveTo(.59, -.08, .53, .05, .48, .04);
+      x.bezierCurveTo(.43, .02, .43, -.16, .41, -.32); x.closePath();
+      x.fillStyle = '#c9906a'; x.fill();
+      x.restore();
+    }
+    if (open > .1) { // tongue
+      const ty = mTop.y + (mBot.y - mTop.y) * .35, len = Math.min(.34, .1 + open * .55);
+      x.beginPath(); x.moveTo(-.09, ty); x.lineTo(.09, ty);
+      x.bezierCurveTo(.10, ty + len * .7, .07, ty + len, 0, ty + len);
+      x.bezierCurveTo(-.07, ty + len, -.10, ty + len * .7, -.09, ty); x.closePath();
+      x.fillStyle = '#ef8fa1'; x.fill();
+      x.beginPath(); x.moveTo(0, ty + .02); x.lineTo(0, ty + len * .6); x.strokeStyle = '#d06c80'; x.lineWidth = .012; x.stroke();
+    }
+    // nose
+    const nx = nose.x, ny = nose.y - .02;
+    x.beginPath(); x.moveTo(nx - .1, ny - .03);
+    x.bezierCurveTo(nx - .1, ny - .09, nx + .1, ny - .09, nx + .1, ny - .03);
+    x.bezierCurveTo(nx + .1, ny + .03, nx + .03, ny + .07, nx, ny + .07);
+    x.bezierCurveTo(nx - .03, ny + .07, nx - .1, ny + .03, nx - .1, ny - .03); x.closePath();
+    x.fillStyle = '#1d1a19'; x.fill();
+    x.beginPath(); x.ellipse(nx - .035, ny - .045, .03, .015, -.2, 0, Math.PI * 2); x.fillStyle = 'rgba(255,255,255,.55)'; x.fill();
+    x.fillStyle = 'rgba(70,45,35,.55)';
+    for (const sgn of [-1, 1]) for (const [dx, dy] of [[.14, .04], [.19, .02], [.17, .09]]) { x.beginPath(); x.arc(nx + sgn * dx, ny + dy, .012, 0, Math.PI * 2); x.fill(); }
+  } else if (kind === 'kitty') {
+    for (const sgn of [-1, 1]) {
+      x.save(); x.scale(sgn, 1); x.translate(.06, -.2); x.scale(.72, .72);
+      x.beginPath(); x.moveTo(.12, -.58); x.quadraticCurveTo(.30, -1.05, .38, -1.02); x.quadraticCurveTo(.48, -.80, .50, -.46); x.closePath();
+      x.fillStyle = '#5d6670'; x.fill();
+      x.beginPath(); x.moveTo(.20, -.60); x.quadraticCurveTo(.32, -.92, .37, -.90); x.quadraticCurveTo(.43, -.74, .44, -.52); x.closePath();
+      x.fillStyle = '#e9a8b4'; x.fill();
+      x.restore();
+    }
+    const nx = nose.x, ny = nose.y - .01;
+    x.beginPath(); x.moveTo(nx - .05, ny - .03); x.lineTo(nx + .05, ny - .03); x.lineTo(nx, ny + .03); x.closePath(); x.fillStyle = '#e98fa0'; x.fill();
+    x.strokeStyle = 'rgba(245,248,250,.9)'; x.lineWidth = .009;
+    for (const sgn of [-1, 1]) for (const [a, b] of [[-.03, -.07], [.01, .01], [.05, .09]]) { x.beginPath(); x.moveTo(nx + sgn * .1, ny + a + .02); x.lineTo(nx + sgn * .5, ny + b + .02); x.stroke(); }
+  }
+  x.restore();
 }
 
 // ---------- timelapse render ----------
@@ -434,6 +657,17 @@ async function encodeRecorder(A, w, h, fps, onProgress) {
 }
 
 // ---------- review / edit sheet ----------
+// open tasks for a tag near a given time (this week first, then carried over), plus the selected one
+function weekKeyOf(t) { const d = startOfDay(t); return dayKey(d - ((new Date(d).getDay() + 6) % 7) * DAY); }
+function tasksFor(tag, sel, when = Date.now()) {
+  if (!tag) return [];
+  const wk = weekKeyOf(when);
+  return S.tasks.filter(t => t.tag === tag && (t.id === sel || (!t.done && t.week <= wk)))
+    .sort((a, b) => (b.week === wk) - (a.week === wk) || b.week.localeCompare(a.week));
+}
+function taskOptions(tag, sel, when) {
+  return `<option value="">No specific task</option>` + tasksFor(tag, sel, when).map(t => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${esc(t.title)}</option>`).join('');
+}
 function tagOptions(sel) {
   const opts = S.tags.map(t => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}</option>`);
   if (!S.tags.some(t => t.id === sel)) opts.unshift(`<option value="${esc(sel)}" selected>Untagged</option>`);
@@ -448,6 +682,7 @@ function segRows(segs) {
   return segs.map((g, i) => `
     <div class="segrow" data-i="${i}">
       <select class="tagsel" data-f="tag" style="--c:${tagById(g.tag).color}" aria-label="Tag for block ${i + 1}">${tagOptions(g.tag)}</select>
+      ${tasksFor(g.tag, g.task, g.start).length || g.task ? `<select class="tasksel" data-f="task" aria-label="Task for block ${i + 1}">${taskOptions(g.tag, g.task, g.start)}</select>` : ''}
       <div class="times"><input type="time" data-f="start" value="${toTime(g.start)}" aria-label="Start"> – <input type="time" data-f="end" value="${toTime(g.end)}" aria-label="End"></div>
       <div class="meta"><span class="d">${dur(g.end - g.start)}</span>
         <span class="row"><button class="btn ghost sm" data-act="split">Split</button>${segs.length > 1 ? '<button class="btn ghost sm" data-act="rm">Remove</button>' : ''}</span></div>
@@ -458,20 +693,24 @@ function editorHTML(s, { title, isNew, videoBlock = '' }) {
     <div class="sheet-head"><h2 id="sheetTitle">${title}</h2><button class="link" data-act="close">Close</button></div>
     ${videoBlock}
     ${isNew === 'manual' ? `<label class="field"><span>Date</span><input type="date" id="edDate" value="${dayKey(s.start)}"></label>` : ''}
-    <div class="total-line"><strong id="edTotal">${dur(sessMs(s))}</strong><span class="sess-time">What was each block for?</span></div>
-    <div class="segs" id="segs">${segRows(s.segments)}</div>
+    ${isNew === 'review' ? `<div id="alloc"></div><button class="link" data-act="exact" id="exactBtn">Edit exact times instead</button>` : ''}
+    <div id="exactWrap" ${isNew === 'review' ? 'hidden' : ''}>
+      <div class="total-line"><strong id="edTotal">${dur(sessMs(s))}</strong><span class="sess-time">What was each block for?</span></div>
+      <div class="segs" id="segs">${segRows(s.segments)}</div>
+    </div>
     <label class="field"><span>Note</span><textarea id="edNote" placeholder="What did you get done?">${esc(s.note || '')}</textarea></label>
     <div class="sheet-foot">
       ${isNew === 'review' ? '<button class="btn danger" data-act="discard">Discard</button>' : isNew === 'manual' ? '<span></span>' : '<button class="btn danger" data-act="delete">Delete session</button>'}
       <button class="btn primary" data-act="save">Save</button>
     </div>`;
 }
-function wireEditor(sheet, s, { onSave, onDiscard, onDelete }) {
+function wireEditor(sheet, s, { onSave, onDiscard, onDelete, beforeSave }) {
   const refresh = () => { $('#segs', sheet).innerHTML = segRows(s.segments); $('#edTotal', sheet).textContent = dur(sessMs(s)); };
   sheet.addEventListener('change', e => {
     const row = e.target.closest('.segrow'); if (!row) { if (e.target.id === 'edDate') { const [Y, Mo, D] = e.target.value.split('-').map(Number); const shift = new Date(Y, Mo - 1, D).getTime() - startOfDay(s.segments[0].start); s.segments.forEach(g => { g.start += shift; g.end += shift; }); refresh(); } return; }
     const g = s.segments[+row.dataset.i], f = e.target.dataset.f;
-    if (f === 'tag') g.tag = e.target.value;
+    if (f === 'tag') { g.tag = e.target.value; g.task = ''; }
+    if (f === 'task') g.task = e.target.value;
     if (f === 'start' && e.target.value) { const len = g.end - g.start; g.start = fromTime(g.start, e.target.value); if (g.end <= g.start) g.end = g.start + len; }
     if (f === 'end' && e.target.value) g.end = fromTime(g.start, e.target.value, g.start + 1);
     s.segments.sort((a, b) => a.start - b.start);
@@ -481,9 +720,10 @@ function wireEditor(sheet, s, { onSave, onDiscard, onDelete }) {
     const b = e.target.closest('[data-act]'); if (!b) return;
     const act = b.dataset.act, row = b.closest('.segrow'), i = row ? +row.dataset.i : -1;
     if (act === 'close') { if (onDiscard && !(await ask('Close without saving? This session will be kept so you can save it later.', 'Keep for later'))) return; closeSheet(); return; }
-    if (act === 'split') { const g = s.segments[i], mid = Math.round((g.start + g.end) / 2 / MIN) * MIN; s.segments.splice(i + 1, 0, { tag: g.tag, start: mid, end: g.end }); g.end = mid; refresh(); }
+    if (act === 'split') { const g = s.segments[i], mid = Math.round((g.start + g.end) / 2 / MIN) * MIN; s.segments.splice(i + 1, 0, { tag: g.tag, task: g.task, start: mid, end: g.end }); g.end = mid; refresh(); }
     if (act === 'rm') { s.segments.splice(i, 1); refresh(); }
-    if (act === 'save') { s.note = $('#edNote', sheet).value.trim(); s.segments = s.segments.filter(g => g.end > g.start); if (!s.segments.length) { toast('Add at least one block of time'); return; } s.start = s.segments[0].start; s.end = s.segments.at(-1).end; await onSave(s); closeSheet(); }
+    if (act === 'exact') { beforeSave?.(); s._exact = true; $('#alloc', sheet).hidden = true; b.hidden = true; $('#exactWrap', sheet).hidden = false; refresh(); return; }
+    if (act === 'save') { if (beforeSave && !s._exact && beforeSave() === false) return; s.note = $('#edNote', sheet).value.trim(); s.segments = s.segments.filter(g => g.end > g.start); if (!s.segments.length) { toast('Add at least one block of time'); return; } s.start = s.segments[0].start; s.end = s.segments.at(-1).end; await onSave(s); closeSheet(); }
     if (act === 'discard' && onDiscard && await ask('Discard this session and its timelapse?', 'Discard', true)) { await onDiscard(); closeSheet(); }
     if (act === 'delete' && onDelete && await ask('Delete this session? Its timelapse goes too.', 'Delete', true)) { await onDelete(); closeSheet(); }
     if (act === 'download') downloadVideo(s);
@@ -497,7 +737,9 @@ async function openReview(A) {
   const sheet = openSheet(editorHTML(s, { title: `Nice. ${dur(sessMs(s))} logged.`, isNew: 'review',
     videoBlock: hasFrames ? `<div id="vidSlot"><div class="render">Making your timelapse…<div class="progress"><span id="prog"></span></div></div></div>` : '' }));
   let renderP = Promise.resolve();
+  const al = makeAllocator($('#alloc', sheet), s);
   wireEditor(sheet, s, {
+    beforeSave: () => al.commit(),
     onSave: async ss => { const b = $('[data-act=save]', sheet); if (b) { b.disabled = true; b.textContent = 'Finishing video…'; } await renderP; await saveSession(ss, A); toast('Saved'); },
     onDiscard: async () => { await dropActive(A); toast('Discarded'); },
   });
@@ -515,13 +757,100 @@ async function openReview(A) {
     })();
   }
 }
+
+// ---------- "what was this for?": pick tags, drag to split the time ----------
+function makeAllocator(box, s) {
+  const spans = s.segments.map(g => ({ start: g.start, end: g.end })); // real recorded time, pauses excluded
+  const total = spans.reduce((a, g) => a + g.end - g.start, 0);
+  const stepMs = total >= 90 * MIN ? 5 * MIN : total >= 10 * MIN ? MIN : Math.max(1000, Math.round(total / 20 / 1000) * 1000);
+  // start from existing tags (recovered/older sessions), otherwise nothing picked
+  let parts = [];
+  for (const g of s.segments) if (g.tag) { const p = parts.find(x => x.tag === g.tag); if (p) p.ms += g.end - g.start; else parts.push({ tag: g.tag, task: g.task || '', ms: g.end - g.start }); }
+  const snap = v => Math.round(v / stepMs) * stepMs;
+  const fixTotal = () => { if (!parts.length) return; let sum = 0; parts.forEach((p, i) => { if (i < parts.length - 1) { p.ms = Math.max(stepMs, snap(p.ms)); sum += p.ms; } }); parts.at(-1).ms = total - sum; if (parts.at(-1).ms < stepMs && parts.length > 1) { parts.forEach(p => p.ms = total / parts.length); fixTotal(); } };
+  const even = () => { parts.forEach(p => p.ms = total / parts.length); fixTotal(); };
+  const durS = ms => total < 10 * MIN ? (ms < MIN ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / MIN)}m ${pad(Math.round(ms % MIN / 1000))}s`) : dur(ms);
+  function paint() {
+    box.innerHTML = `
+      <div class="forwhat"><span class="lab">What was this for?</span>
+        <div class="tagpick">${S.tags.map(t => `<button class="chip" data-pick="${t.id}" aria-pressed="${parts.some(p => p.tag === t.id)}" style="--c:${t.color}"><span class="sw"></span>${esc(t.name)}</button>`).join('')}</div>
+      </div>
+      ${parts.length > 1 ? `
+        <div class="splitbar" id="splitbar">${parts.map(p => `<div class="part" style="width:${(p.ms / total * 100).toFixed(3)}%;background:${tagById(p.tag).color}">${p.ms / total > .16 ? durS(p.ms) : ''}</div>`).join('')}
+          ${parts.slice(0, -1).map((_, i) => `<div class="knob" data-k="${i}" style="left:${(parts.slice(0, i + 1).reduce((a, p) => a + p.ms, 0) / total * 100).toFixed(3)}%" role="slider" aria-label="Split between ${esc(tagById(parts[i].tag).name)} and ${esc(tagById(parts[i + 1].tag).name)}" tabindex="0"></div>`).join('')}
+        </div>
+        <p class="splithint">Drag the handles to split ${durS(total)}. Snaps to ${stepMs >= MIN ? dur(stepMs) : Math.round(stepMs / 1000) + 's'}.</p>` : ''}
+      ${parts.length ? `<div class="allocrows">${parts.map((p, i) => `
+        <div class="allocrow" data-i="${i}" style="--c:${tagById(p.tag).color}"><i></i><span class="nm">${esc(tagById(p.tag).name)}</span>
+          <span class="amt">${parts.length > 1 ? `<button data-adj="-1" aria-label="Less">−</button>` : ''}<span>${durS(p.ms)}</span>${parts.length > 1 ? `<button data-adj="1" aria-label="More">+</button>` : ''}</span>
+          ${tasksFor(p.tag, p.task, s.start).length ? `<select data-task aria-label="Task for ${esc(tagById(p.tag).name)}">${taskOptions(p.tag, p.task, s.start)}</select>` : ''}
+        </div>`).join('')}</div>` : `<p class="splithint">Pick one or more. With more than one, you'll get a slider to split the time.</p>`}`;
+    const bar = $('#splitbar', box);
+    if (bar) $$('.knob', bar).forEach(k => {
+      const i = +k.dataset.k;
+      k.onpointerdown = e => {
+        e.preventDefault(); k.setPointerCapture(e.pointerId);
+        const r = bar.getBoundingClientRect();
+        const before = parts.slice(0, i).reduce((a, p) => a + p.ms, 0), pair = parts[i].ms + parts[i + 1].ms;
+        const move = ev => {
+          const at = (ev.clientX - r.left) / r.width * total;
+          const a = Math.min(pair - stepMs, Math.max(stepMs, snap(at - before)));
+          if (a !== parts[i].ms) { parts[i].ms = a; parts[i + 1].ms = pair - a; partial(); }
+        };
+        k.onpointermove = move;
+        k.onpointerup = k.onpointercancel = () => { k.onpointermove = null; paint(); };
+      };
+      k.onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); adj(i, e.key === 'ArrowRight' ? 1 : -1); } };
+    });
+  }
+  function partial() { // cheap update while dragging
+    const bar = $('#splitbar', box); if (!bar) return;
+    let acc = 0;
+    $$('.part', bar).forEach((el, j) => { el.style.width = (parts[j].ms / total * 100).toFixed(3) + '%'; el.textContent = parts[j].ms / total > .16 ? durS(parts[j].ms) : ''; });
+    $$('.knob', bar).forEach((el, j) => { acc += parts[j].ms; el.style.left = (acc / total * 100).toFixed(3) + '%'; });
+    $$('.allocrow .amt > span', box).forEach((el, j) => { el.textContent = durS(parts[j].ms); });
+  }
+  function adj(i, dir) { // +/- moves time between this tag and its neighbor
+    const j = i < parts.length - 1 ? i + 1 : i - 1; if (j < 0) return;
+    const d = dir * stepMs;
+    if (parts[i].ms + d < stepMs || parts[j].ms - d < stepMs) return;
+    parts[i].ms += d; parts[j].ms -= d; paint();
+  }
+  box.addEventListener('click', e => {
+    const pk = e.target.closest('[data-pick]');
+    if (pk) { const id = pk.dataset.pick, k = parts.findIndex(p => p.tag === id); if (k >= 0) parts.splice(k, 1); else parts.push({ tag: id, task: '', ms: 0 }); even(); paint(); return; }
+    const a = e.target.closest('[data-adj]'); if (a) adj(+a.closest('[data-i]').dataset.i, +a.dataset.adj);
+  });
+  box.addEventListener('change', e => { if (e.target.matches('[data-task]')) parts[+e.target.closest('[data-i]').dataset.i].task = e.target.value; });
+  paint();
+  return {
+    // turn the split into real segments by walking the recorded spans in order
+    commit() {
+      if (!parts.length) { toast('Pick what this session was for'); return false; }
+      const out = []; let pi = 0, left = parts[0].ms;
+      for (const sp of spans) {
+        let t = sp.start;
+        while (t < sp.end) {
+          const p = parts[pi], take = pi === parts.length - 1 ? sp.end - t : Math.min(sp.end - t, left);
+          if (take > 0) out.push({ tag: p.tag, task: p.task || '', start: t, end: t + take });
+          t += take; left -= take;
+          if (left <= 0 && pi < parts.length - 1) { pi++; left = parts[pi].ms; }
+          if (take <= 0 && pi === parts.length - 1) break;
+        }
+      }
+      s.segments = out.filter(g => g.end > g.start);
+      return true;
+    },
+  };
+}
+
 function videoHTML(blob, id) {
   const url = URL.createObjectURL(blob);
   return `<video src="${url}" controls playsinline loop autoplay muted></video>
     <div class="row" style="margin-top:10px"><button class="btn ghost sm" data-act="download">Download</button>${navigator.canShare ? '<button class="btn ghost sm" data-act="share">Share</button>' : ''}<span class="sess-time">${(blob.size / 1048576).toFixed(1)} MB</span></div>`;
 }
 async function saveSession(s, A) {
-  const rec = { id: s.id, start: s.start, end: s.end, segments: s.segments.map(g => ({ tag: g.tag, start: g.start, end: g.end })), note: s.note || '', video: !!(await DB.get('videos', s.id)), manual: !!s.manual };
+  const rec = { id: s.id, start: s.start, end: s.end, segments: s.segments.map(g => ({ tag: g.tag, start: g.start, end: g.end, ...(g.task ? { task: g.task } : {}) })), note: s.note || '', video: !!(await DB.get('videos', s.id)), manual: !!s.manual };
   await DB.put('sessions', rec);
   const i = S.sessions.findIndex(x => x.id === rec.id); if (i >= 0) S.sessions[i] = rec; else S.sessions.push(rec);
   S.sessions.sort((a, b) => b.start - a.start); S.ver++;
@@ -563,13 +892,6 @@ async function onRecover(act) {
   if (act === 'review') openReview(A);
   if (act === 'finish') await finishSession();
   if (act === 'resume') resumeSession();
-}
-
-// ---------- tag bar ----------
-function renderTagbar() {
-  const bar = $('#tagbar');
-  bar.innerHTML = S.tags.map(t => `<button class="chip" role="radio" aria-checked="${t.id === S.curTag}" data-tag="${t.id}" style="--c:${t.color}"><span class="sw"></span>${esc(t.name)}</button>`).join('')
-    + `<button class="chip add" data-addtag>+ Tag</button>`;
 }
 
 // ---------- log ----------
@@ -726,6 +1048,185 @@ function hoursSVG(byHour) {
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Study time by hour of day">${g}</svg>`;
 }
 
+
+// ---------- week: goals, tasks, dates ----------
+const MON = t => { const d = startOfDay(t); return d - ((new Date(d).getDay() + 6) % 7) * DAY; };
+const parseDay = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d).getTime(); };
+function weekRange() { const a = MON(Date.now()) + S.wk * 7 * DAY; return [a, a + 7 * DAY]; }
+function msByTagIn(a, b) {
+  const m = new Map();
+  for (const sp of allSpans(true)) { const s0 = Math.max(a, sp.start), s1 = Math.min(b, sp.end); if (s1 > s0) m.set(sp.tag, (m.get(sp.tag) || 0) + s1 - s0); }
+  return m;
+}
+function taskMs() {
+  const m = new Map();
+  for (const s of S.sessions) for (const g of s.segments) if (g.task) m.set(g.task, (m.get(g.task) || 0) + g.end - g.start);
+  return m;
+}
+const fmtRange = (a, b) => { const A = new Date(a), B = new Date(b - DAY), sameM = A.getMonth() === B.getMonth(); return `${A.toLocaleDateString([], { month: 'short', day: 'numeric' })} – ${sameM ? B.getDate() : B.toLocaleDateString([], { month: 'short', day: 'numeric' })}`; };
+function daysUntil(k) { return Math.round((parseDay(k) - startOfDay(Date.now())) / DAY); }
+function whenLabel(k) { const n = daysUntil(k); return n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : n < 0 ? `${-n}d ago` : n < 14 ? `in ${n} days` : `in ${Math.round(n / 7)} wks`; }
+function evRow(e) {
+  const d = new Date(parseDay(e.date)), c = e.tag ? tagById(e.tag).color : 'var(--mut)';
+  const inner = `<span class="datechip" style="--c:${c}"><b>${d.getDate()}</b><span>${d.toLocaleDateString([], { month: 'short' })}</span></span><span class="t">${esc(e.title)}${e.approx ? ' <span class="small-muted">(approx)</span>' : ''}</span><span class="when ${daysUntil(e.date) <= 7 && daysUntil(e.date) >= 0 ? 'soon' : ''}">${whenLabel(e.date)}</span>`;
+  return `<div class="ev" data-ev="${e.id}" role="button" tabindex="0">${inner}</div>`;
+}
+function renderWeek() {
+  $$('[data-wmode]').forEach(b => b.setAttribute('aria-selected', b.dataset.wmode === S.wmode));
+  if (S.wmode === 'cal') return renderCal();
+  const [a, b] = weekRange(), wk = dayKey(a), cur = S.wk === 0;
+  const byTag = msByTagIn(a, b), tms = taskMs();
+  const goalTags = S.tags.filter(t => S.goals[t.id] > 0);
+  // tasks this week + unfinished from earlier weeks (only shown on the current week)
+  const tasks = S.tasks.filter(t => t.week === wk || (cur && !t.done && t.week < wk));
+  const fromDay = cur ? dayKey(Date.now()) : wk, toDay = dayKey(cur ? Date.now() + 21 * DAY : b - DAY);
+  const upcoming = S.events.filter(e => e.date >= fromDay && e.date <= toDay).sort((x, y) => x.date.localeCompare(y.date));
+  const tagOrder = [...S.tags.filter(t => S.goals[t.id] > 0), ...S.tags.filter(t => !(S.goals[t.id] > 0))];
+  const courses = tagOrder.filter(t => tasks.some(k => k.tag === t.id) || S.goals[t.id] > 0);
+  let totalGoal = 0, totalDone = 0;
+  goalTags.forEach(t => { totalGoal += S.goals[t.id] * HOUR; totalDone += Math.min(byTag.get(t.id) || 0, S.goals[t.id] * HOUR); });
+  $('#weekBody').innerHTML = `
+    <div class="weeknav"><button class="navbtn" data-wk="-1" aria-label="Previous week">‹</button>
+      <div class="mid"><b>${fmtRange(a, b)}</b><span>${cur ? 'This week' : S.wk === 1 ? 'Next week' : S.wk === -1 ? 'Last week' : S.wk > 0 ? `In ${S.wk} weeks` : `${-S.wk} weeks ago`}</span></div>
+      <button class="navbtn" data-wk="1" aria-label="Next week">›</button></div>
+    <div class="card">
+      <h2>Goals</h2>
+      ${goalTags.length ? goalTags.map(t => { const got = byTag.get(t.id) || 0, g = S.goals[t.id] * HOUR, f = Math.min(1, got / g); return `
+        <button class="goalrow ${f >= 1 ? 'met' : ''}" data-goal="${t.id}"><span>${esc(t.name)}</span><span class="val"><b>${dur(got)}</b> of ${S.goals[t.id]}h</span>
+          <span class="track"><span style="width:${(f * 100).toFixed(1)}%;background:${t.color}"></span></span></button>`; }).join('')
+        + `<p class="sub">${Math.round(totalGoal ? totalDone / totalGoal * 100 : 0)}% of this week's goal hours done.</p>`
+      : '<p class="sub" style="margin-top:0">No weekly goals yet.</p>'}
+      <button class="btn ghost sm" data-act="goals" style="margin-top:10px">Edit goals</button>
+    </div>
+    ${upcoming.length ? `<div class="card"><h2>${cur ? 'Coming up' : 'Dates this week'}</h2><div class="upc">${upcoming.slice(0, 8).map(evRow).join('')}</div>
+      ${upcoming.length > 8 ? `<button class="link" data-wmode-go="cal">${upcoming.length - 8} more in the calendar</button>` : ''}</div>` : ''}
+    ${courses.map(t => { const list = tasks.filter(k => k.tag === t.id).sort((x, y) => (x.done - y.done) || x.week.localeCompare(y.week)); const got = byTag.get(t.id) || 0; return `
+      <div class="card course" style="--c:${t.color}">
+        <div class="course-head"><i></i><h2>${esc(t.name)}</h2><span>${dur(got)}${S.goals[t.id] ? ` / ${S.goals[t.id]}h` : ''}</span></div>
+        ${list.map(k => { const lm = (tms.get(k.id) || 0) >= 30000 ? tms.get(k.id) : 0; return `
+          <div class="task ${k.done ? 'done' : ''}" data-task="${k.id}">
+            <input type="checkbox" class="check" ${k.done ? 'checked' : ''} aria-label="Done: ${esc(k.title)}">
+            <button class="tt" data-edit-task>${esc(k.title)}</button>
+            ${lm || k.week < wk || k.links?.length ? `<div class="meta">${k.week < wk ? `<span class="carried">from ${new Date(parseDay(k.week)).toLocaleDateString([], { month: 'short', day: 'numeric' })}</span>` : ''}${lm ? `<span class="logged">${dur(lm)} logged</span>` : ''}${(k.links || []).map(l => `<a class="lnk" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join('')}</div>` : ''}
+          </div>`; }).join('')}
+        <form class="addtask" data-addtask="${t.id}"><input type="text" placeholder="Add a task" aria-label="Add a task to ${esc(t.name)}"><button class="btn ghost sm">Add</button></form>
+      </div>`; }).join('')}
+    ${!courses.length ? '<p class="empty">No tasks this week. Import a plan in Settings, or add one below.</p>' : ''}
+    <button class="btn ghost wide" data-act="newcourse">${courses.length ? 'Add a task for another tag' : 'Add a task'}</button>`;
+}
+function renderCal() {
+  const now = new Date(); if (!S.calMonth) S.calMonth = dayKey(new Date(now.getFullYear(), now.getMonth(), 1).getTime());
+  const m0 = parseDay(S.calMonth), M = new Date(m0), y = M.getFullYear(), mo = M.getMonth();
+  const first = MON(m0), last = new Date(y, mo + 1, 0).getTime();
+  const byDay = new Map(); for (const e of S.events) { if (!byDay.has(e.date)) byDay.set(e.date, []); byDay.get(e.date).push(e); }
+  let cells = ''; const today = dayKey(Date.now());
+  for (let t = first; t <= last || new Date(t).getDay() !== 1; t += DAY) {
+    const k = dayKey(t), d = new Date(t), evs = byDay.get(k) || [];
+    cells += `<button class="${d.getMonth() !== mo ? 'out' : ''} ${k === today ? 'today' : ''}" data-day="${k}" aria-pressed="${S.calDay === k}" aria-label="${d.toDateString()}, ${evs.length} dates">${d.getDate()}<span class="dots">${evs.slice(0, 6).map(e => `<i style="--c:${e.tag ? tagById(e.tag).color : 'var(--mut)'}"></i>`).join('')}</span></button>`;
+    if (t > last + 7 * DAY) break;
+  }
+  const list = S.calDay ? (byDay.get(S.calDay) || []) : S.events.filter(e => { const d = new Date(parseDay(e.date)); return d.getMonth() === mo && d.getFullYear() === y; }).sort((a, b) => a.date.localeCompare(b.date));
+  $('#weekBody').innerHTML = `
+    <div class="weeknav"><button class="navbtn" data-mo="-1" aria-label="Previous month">‹</button>
+      <div class="mid"><b>${M.toLocaleDateString([], { month: 'long', year: 'numeric' })}</b><span>${S.events.filter(e => e.date >= today).length} upcoming dates</span></div>
+      <button class="navbtn" data-mo="1" aria-label="Next month">›</button></div>
+    <div class="card"><div class="cal">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(d => `<span class="dow">${d}</span>`).join('')}${cells}</div></div>
+    <div class="card"><h2>${S.calDay ? new Date(parseDay(S.calDay)).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) : 'This month'}</h2>
+      ${list.length ? `<div class="upc">${list.map(evRow).join('')}</div>` : '<p class="sub" style="margin-top:0">Nothing on this day.</p>'}
+      <button class="btn ghost sm" data-act="newevent" style="margin-top:12px">Add a date</button></div>`;
+}
+function openGoals() {
+  const sheet = openSheet(`<div class="sheet-head"><h2 id="sheetTitle">Weekly goals</h2><button class="link" data-close>Done</button></div>
+    <p class="sub" style="margin-top:0">Hours per week for each tag. Leave blank for no goal.</p>
+    ${S.tags.map(t => `<div class="set"><label for="g_${t.id}"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${t.color};margin-right:8px"></span>${esc(t.name)}</label><input id="g_${t.id}" data-g="${t.id}" type="number" min="0" max="60" step="0.5" value="${S.goals[t.id] || ''}" style="width:90px" inputmode="decimal"></div>`).join('')}`);
+  sheet.oninput = e => { const id = e.target.dataset.g; if (!id) return; const v = parseFloat(e.target.value); if (v > 0) S.goals[id] = v; else delete S.goals[id]; saveGoals(); };
+  sheet.onclick = e => { if (e.target.closest('[data-close]')) { sheet.oninput = sheet.onclick = null; closeSheet(); renderWeek(); } };
+}
+function openTask(id, newTag) {
+  const t = id ? taskById(id) : { id: uid(), tag: newTag || S.tags[0]?.id, week: dayKey(weekRange()[0]), title: '', links: [], done: false };
+  const lm = taskMs().get(t.id) || 0;
+  const sheet = openSheet(`<div class="sheet-head"><h2 id="sheetTitle">${id ? 'Task' : 'New task'}</h2><button class="link" data-close>Close</button></div>
+    <label class="field"><span>Task</span><input type="text" id="tkTitle" value="${esc(t.title)}"></label>
+    <label class="field"><span>Tag</span><select id="tkTag">${tagOptions(t.tag)}</select></label>
+    <label class="field"><span>Week of</span><input type="date" id="tkWeek" value="${t.week}"></label>
+    <label class="field"><span>Link (optional)</span><input type="text" id="tkLink" placeholder="https://" value="${esc(t.links?.[0]?.url || '')}"></label>
+    ${lm ? `<p class="sub">${dur(lm)} logged on this task.</p>` : ''}
+    <div class="sheet-foot">${id ? '<button class="btn danger" data-act="del">Delete</button>' : '<span></span>'}<button class="btn primary" data-act="save">Save</button></div>`);
+  sheet.onclick = async e => {
+    if (e.target.closest('[data-close]')) { sheet.onclick = null; closeSheet(); return; }
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'save') {
+      t.title = $('#tkTitle').value.trim(); if (!t.title) { toast('Give the task a name'); return; }
+      t.tag = $('#tkTag').value; t.week = dayKey(MON(parseDay($('#tkWeek').value || t.week)));
+      const url = $('#tkLink').value.trim();
+      if (url && /^https?:\/\//.test(url)) { if (t.links?.[0]) t.links[0].url = url; else t.links = [{ label: 'Link', url }]; } else if (!url && t.links?.length && t.links[0].label === 'Link') t.links = t.links.slice(1);
+      if (!id) S.tasks.push(t);
+      await saveTasks(); sheet.onclick = null; closeSheet(); renderWeek();
+    }
+    if (act === 'del' && await ask(`Delete "${t.title}"? Time already logged stays logged.`, 'Delete', true)) { S.tasks = S.tasks.filter(x => x.id !== t.id); await saveTasks(); sheet.onclick = null; closeSheet(); renderWeek(); }
+  };
+}
+function openEvent(id) {
+  const e = id ? S.events.find(x => x.id === id) : { id: uid(), date: S.calDay || dayKey(Date.now()), title: '', tag: 'summer', approx: false };
+  const sheet = openSheet(`<div class="sheet-head"><h2 id="sheetTitle">${id ? 'Date' : 'New date'}</h2><button class="link" data-close>Close</button></div>
+    <label class="field"><span>What</span><input type="text" id="evTitle" value="${esc(e.title)}"></label>
+    <label class="field"><span>Date</span><input type="date" id="evDate" value="${e.date}"></label>
+    <label class="field"><span>Tag</span><select id="evTag"><option value="">None</option>${S.tags.map(t => `<option value="${t.id}" ${t.id === e.tag ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
+    <div class="set"><label for="evApprox">Date is approximate</label><input id="evApprox" class="toggle" type="checkbox" ${e.approx ? 'checked' : ''}></div>
+    <div class="sheet-foot">${id ? '<button class="btn danger" data-act="del">Delete</button>' : '<span></span>'}<button class="btn primary" data-act="save">Save</button></div>`);
+  sheet.onclick = async ev => {
+    if (ev.target.closest('[data-close]')) { sheet.onclick = null; closeSheet(); return; }
+    const act = ev.target.closest('[data-act]')?.dataset.act;
+    if (act === 'save') {
+      e.title = $('#evTitle').value.trim(); e.date = $('#evDate').value; e.tag = $('#evTag').value; e.approx = $('#evApprox').checked;
+      if (!e.title || !e.date) { toast('Add a name and a date'); return; }
+      if (!id) S.events.push(e); await saveEvents(); sheet.onclick = null; closeSheet(); renderWeek();
+    }
+    if (act === 'del' && await ask(`Delete "${e.title}"?`, 'Delete', true)) { S.events = S.events.filter(x => x.id !== e.id); await saveEvents(); sheet.onclick = null; closeSheet(); renderWeek(); }
+  };
+}
+function bindWeek() {
+  $$('[data-wmode]').forEach(b => b.onclick = () => { S.wmode = b.dataset.wmode; renderWeek(); });
+  const box = $('#weekBody');
+  box.addEventListener('click', e => {
+    const w = e.target.closest('[data-wk]'); if (w) { S.wk += +w.dataset.wk; renderWeek(); return; }
+    const mo = e.target.closest('[data-mo]'); if (mo) { const d = new Date(parseDay(S.calMonth)); d.setMonth(d.getMonth() + +mo.dataset.mo); S.calMonth = dayKey(d.getTime()); S.calDay = null; renderCal(); return; }
+    const day = e.target.closest('[data-day]'); if (day) { S.calDay = S.calDay === day.dataset.day ? null : day.dataset.day; renderCal(); return; }
+    const go = e.target.closest('[data-wmode-go]'); if (go) { S.wmode = 'cal'; renderWeek(); return; }
+    if (e.target.closest('[data-goal]') || e.target.closest('[data-act=goals]')) { openGoals(); return; }
+    if (e.target.closest('[data-act=newcourse]')) { openTask(null); return; }
+    if (e.target.closest('[data-act=newevent]')) { openEvent(null); return; }
+    const ev = e.target.closest('[data-ev]'); if (ev) { openEvent(ev.dataset.ev); return; }
+    if (e.target.closest('[data-edit-task]')) { openTask(e.target.closest('[data-task]').dataset.task); return; }
+  });
+  box.addEventListener('change', async e => {
+    if (!e.target.matches('.check')) return;
+    const t = taskById(e.target.closest('[data-task]').dataset.task); if (!t) return;
+    t.done = e.target.checked; t.doneAt = t.done ? Date.now() : null; await saveTasks();
+    e.target.closest('.task').classList.toggle('done', t.done);
+  });
+  box.addEventListener('submit', async e => {
+    const f = e.target.closest('[data-addtask]'); if (!f) return; e.preventDefault();
+    const inp = $('input', f), title = inp.value.trim(); if (!title) return;
+    S.tasks.push({ id: uid(), tag: f.dataset.addtask, week: dayKey(weekRange()[0]), title, links: [], done: false });
+    await saveTasks(); renderWeek();
+    setTimeout(() => $(`[data-addtask="${f.dataset.addtask}"] input`)?.focus(), 0);
+  });
+}
+// merge a plan file (imported in Settings): new tags, goals, tasks and dates; never overwrites edits.
+// Plans stay on this device; they are not part of the public site.
+async function mergePlan(plan) {
+  try {
+    for (const t of plan.tags) if (!S.tags.some(x => x.id === t.id)) S.tags.push(t);
+    if (plan.removeTagIfUnused && !S.sessions.some(s => s.segments.some(g => g.tag === plan.removeTagIfUnused))) S.tags = S.tags.filter(t => t.id !== plan.removeTagIfUnused);
+    for (const [k, v] of Object.entries(plan.goals)) if (!(k in S.goals) && S.tags.some(t => t.id === k)) S.goals[k] = v;
+    for (const t of plan.tasks) if (!S.tasks.some(x => x.id === t.id)) S.tasks.push({ ...t, done: false });
+    for (const e of plan.events) if (!S.events.some(x => x.id === e.id)) S.events.push(e);
+    await Promise.all([saveTags(), saveTasks(), saveEvents(), saveGoals()]);
+    return true;
+  } catch (e) { console.warn('plan', e); return false; }
+}
+
 // ---------- settings ----------
 async function renderYou() {
   const st = S.settings;
@@ -747,8 +1248,8 @@ async function renderYou() {
     <div class="card">
       <h2>Your data</h2>
       <p class="privacy">Sponge has no account and no server. Sessions, tags and timelapses are stored only in this browser on this device. Clearing your browser data erases them, so export a backup now and then.</p>
-      <div class="row"><button class="btn ghost sm" data-act="export">Export backup</button><label class="btn ghost sm" style="cursor:pointer">Import backup<input type="file" accept="application/json" id="importFile" hidden></label></div>
-      <p class="sub">${esc(est)}. Backups include sessions and tags, not videos.</p>
+      <div class="row"><button class="btn ghost sm" data-act="export">Export backup</button><label class="btn ghost sm" style="cursor:pointer">Import backup or plan<input type="file" accept="application/json" id="importFile" hidden></label></div>
+      <p class="sub">${esc(est)}. Backups include sessions, tags, tasks, goals and dates, not videos.</p>
       <div class="row" style="margin-top:12px"><button class="btn danger sm" data-act="wipe">Erase everything</button></div>
     </div>`;
 }
@@ -756,21 +1257,25 @@ function openColorPicker(tid) {
   const t = S.tags.find(x => x.id === tid);
   const sheet = openSheet(`<div class="sheet-head"><h2 id="sheetTitle">Color for ${esc(t.name)}</h2><button class="link" data-close>Done</button></div>
     <div class="swatches">${PALETTE.map(c => `<button class="swatch" style="--c:${c}" aria-pressed="${c === t.color}" data-c="${c}" aria-label="${c}"></button>`).join('')}</div>`);
-  sheet.onclick = e => { const b = e.target.closest('[data-c]'); if (b) { t.color = b.dataset.c; saveTags(); $$('.swatch', sheet).forEach(s => s.setAttribute('aria-pressed', s === b)); renderTagbar(); renderYou(); } if (e.target.closest('[data-close]')) { sheet.onclick = null; closeSheet(); } };
+  sheet.onclick = e => { const b = e.target.closest('[data-c]'); if (b) { t.color = b.dataset.c; saveTags(); $$('.swatch', sheet).forEach(s => s.setAttribute('aria-pressed', s === b)); renderYou(); } if (e.target.closest('[data-close]')) { sheet.onclick = null; closeSheet(); } };
 }
 async function exportData() {
-  const data = { app: 'sponge', version: 1, exported: new Date().toISOString(), settings: S.settings, tags: S.tags, sessions: S.sessions };
+  const data = { app: 'sponge', version: 2, exported: new Date().toISOString(), settings: S.settings, tags: S.tags, sessions: S.sessions, tasks: S.tasks, events: S.events, goals: S.goals };
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
   a.download = `sponge-backup-${dayKey(Date.now())}.json`; document.body.appendChild(a); a.click(); a.remove();
 }
 async function importData(file) {
   try {
     const d = JSON.parse(await file.text());
+    if (d.app === 'sponge-plan') { if (await mergePlan(d)) { renderYou(); toast(`Plan added: ${d.tasks.length} tasks, ${d.events.length} dates`); } return; }
     if (d.app !== 'sponge' || !Array.isArray(d.sessions)) throw new Error('bad');
     for (const t of d.tags || []) if (!S.tags.some(x => x.id === t.id)) S.tags.push(t);
     let n = 0;
     for (const s of d.sessions) if (!S.sessions.some(x => x.id === s.id)) { s.video = false; await DB.put('sessions', s); S.sessions.push(s); n++; }
-    S.sessions.sort((a, b) => b.start - a.start); S.ver++; await saveTags(); renderTagbar(); paintToday(); renderYou();
+    for (const t of d.tasks || []) if (!S.tasks.some(x => x.id === t.id)) S.tasks.push(t);
+    for (const e of d.events || []) if (!S.events.some(x => x.id === e.id)) S.events.push(e);
+    for (const [k, v] of Object.entries(d.goals || {})) if (!(k in S.goals)) S.goals[k] = v;
+    S.sessions.sort((a, b) => b.start - a.start); S.ver++; await Promise.all([saveTags(), saveTasks(), saveEvents(), saveGoals()]); paintToday(); renderYou();
     toast(`Imported ${n} session${n === 1 ? '' : 's'}`);
   } catch { toast('That file is not a Sponge backup'); }
 }
@@ -792,10 +1297,13 @@ function bind() {
   $('#dim').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); undim(); armDim(); });
   $('#countdown').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); cancelCountdown(); armDim(); });
   document.addEventListener('pointerdown', e => { if (S.active?.status === 'rec' && !e.target.closest('#dim,#countdown')) armDim(); }, { passive: true });
-  $('#tagbar').addEventListener('click', async e => {
-    const c = e.target.closest('[data-tag]'); if (c) { switchTag(c.dataset.tag); return; }
-    if (e.target.closest('[data-addtag]')) { showTab('you'); setTimeout(() => $('[data-act=newtag]')?.click(), 50); }
+  $('#fxBtn').onclick = toggleFxStrip;
+  $('#fxStrip').addEventListener('click', e => {
+    const b = e.target.closest('[data-fx]'); if (!b) return;
+    S.settings.filter = b.dataset.fx; saveSettings(); renderFxStrip(); applyLiveFilter();
+    if (!cam.ready && !cam.off) startCamera();
   });
+  bindWeek();
   $('#recover').addEventListener('click', e => { const b = e.target.closest('[data-rec]'); if (b) onRecover(b.dataset.rec); });
   $('#sheetWrap').addEventListener('click', e => { if (e.target.id === 'sheetWrap') { const c = $('[data-act=close],[data-close]', $('#sheet')); c ? c.click() : closeSheet(); } });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheetWrap').hidden && $('#askWrap').hidden) { const c = $('[data-act=close],[data-close]', $('#sheet')); c && c.click(); } });
@@ -815,14 +1323,14 @@ function bind() {
     if (id === 'sOverlay') st.overlay = e.target.checked;
     if (id === 'sMirror') { st.mirror = e.target.checked; video.classList.toggle('mirror', st.facing === 'user' && st.mirror); }
     if (id === 'importFile' && e.target.files[0]) importData(e.target.files[0]);
-    if (e.target.dataset.act === 'rename') { const t = S.tags.find(x => x.id === e.target.closest('[data-tid]').dataset.tid); t.name = e.target.value.trim() || t.name; saveTags(); renderTagbar(); syncRecordUI(); }
+    if (e.target.dataset.act === 'rename') { const t = S.tags.find(x => x.id === e.target.closest('[data-tid]').dataset.tid); t.name = e.target.value.trim() || t.name; saveTags(); syncRecordUI(); }
     saveSettings(); paintToday();
   });
   you.addEventListener('click', async e => {
     const b = e.target.closest('[data-act]'); if (!b) return; const act = b.dataset.act, tid = b.closest('[data-tid]')?.dataset.tid;
     if (act === 'color') openColorPicker(tid);
-    if (act === 'newtag') { const t = { id: uid(), name: 'New tag', color: PALETTE[S.tags.length % PALETTE.length] }; S.tags.push(t); await saveTags(); renderTagbar(); await renderYou(); const inp = $(`[data-tid="${t.id}"] input`); inp?.focus(); inp?.select(); }
-    if (act === 'deltag') { const t = S.tags.find(x => x.id === tid); if (await ask(`Delete the tag "${t.name}"? Past time with it will show as Untagged.`, 'Delete', true)) { S.tags = S.tags.filter(x => x.id !== tid); if (S.curTag === tid) S.curTag = S.tags[0]?.id || ''; await saveTags(); renderTagbar(); renderYou(); syncRecordUI(); } }
+    if (act === 'newtag') { const t = { id: uid(), name: 'New tag', color: PALETTE[S.tags.length % PALETTE.length] }; S.tags.push(t); await saveTags(); await renderYou(); const inp = $(`[data-tid="${t.id}"] input`); inp?.focus(); inp?.select(); }
+    if (act === 'deltag') { const t = S.tags.find(x => x.id === tid); if (await ask(`Delete the tag "${t.name}"? Past time with it will show as Untagged.`, 'Delete', true)) { S.tags = S.tags.filter(x => x.id !== tid); if (S.curTag === tid) S.curTag = S.tags[0]?.id || ''; await saveTags(); renderYou(); syncRecordUI(); } }
     if (act === 'export') exportData();
     if (act === 'wipe' && await ask('Erase every session, tag and timelapse on this device? This cannot be undone.', 'Erase', true)) {
       for (const st of ['kv', 'sessions', 'frames', 'videos']) await DB.clear(st);
@@ -833,6 +1341,7 @@ function bind() {
     if (document.visibilityState === 'visible') {
       if (S.active && (S.active.status === 'rec' || S.active.status === 'paused')) lockWake();
       if (cam.stream && !cam.stream.getVideoTracks().some(t => t.readyState === 'live')) startCamera();
+      fxLoop();
     } else if (S.active) persistActive(true);
   });
   window.addEventListener('pagehide', () => { if (S.active) persistActive(true); });
@@ -848,6 +1357,8 @@ async function boot() {
     if (mig || !(await DB.get('kv', 'tags'))) await saveTags();
     S.sessions = (await DB.all('sessions')).sort((a, b) => b.start - a.start);
     S.curTag = (await DB.get('kv', 'curTag')) || S.tags[0]?.id || '';
+    S.tasks = (await DB.get('kv', 'tasks')) || []; S.events = (await DB.get('kv', 'events')) || []; S.goals = (await DB.get('kv', 'goals')) || {};
+
     const act = await DB.get('kv', 'active');
     if (act) {
       S.active = act; act._recovered = true;
@@ -856,7 +1367,8 @@ async function boot() {
   } catch (e) {
     console.error(e); toast('Storage is unavailable in this browser mode, so nothing will be saved.', 6000);
   }
-  renderTagbar(); syncRecordUI(); renderRecover();
+  syncRecordUI(); renderRecover();
+  if (S.active?.status === 'paused') startPreview();
   if (navigator.mediaDevices?.getUserMedia == null) { $('#camOffMsg').textContent = 'This browser cannot open the camera here. Open Sponge over https in Safari or Chrome.'; $('#camOn').hidden = true; }
   else if (navigator.permissions?.query) {
     try { const p = await navigator.permissions.query({ name: 'camera' }); if (p.state === 'granted') startCamera(); } catch {}

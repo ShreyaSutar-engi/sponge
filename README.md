@@ -27,3 +27,9 @@ Everything stays in your browser on your device. There is no account, no server 
 ## Tech
 
 Plain HTML, CSS and JavaScript. Frames are stored in IndexedDB as you record, then encoded to MP4 with WebCodecs and [mp4-muxer](https://github.com/Vanilagy/mp4-muxer) (MIT, vendored in `vendor/`). Browsers without WebCodecs fall back to MediaRecorder.
+
+## Week tab
+Weekly hour goals per tag, a to-do list per course you can check off, and a calendar of dates. When you finish a session you pick what it was for (more than one tag gets a slider to split the time) and can attach it to a task, so each task shows the hours you put in. A starting plan can be loaded in Settings with "Import backup or plan"; it stays on your device and is never part of this repo.
+
+## Filters
+Color filters plus Puppy and Kitty face filters. Face tracking runs on the phone with face-api (MIT license, vendored in `vendor/faceapi`); nothing leaves the device.
