@@ -1455,7 +1455,7 @@ async function renderYou() {
       <h2>Your data</h2>
       <p class="privacy">Sponge has no account and no server. Sessions, tags and timelapses are stored only in this browser on this device. Clearing your browser data erases them, so export a backup now and then.</p>
       <div class="row"><button class="btn ghost sm" data-act="export">Export backup</button><label class="btn ghost sm" style="cursor:pointer">Import backup or plan<input type="file" accept=".json,application/json,text/plain,text/json" id="importFile" hidden></label></div>
-      <p class="sub">Version 6 (tabs while recording, more filters). ${esc(est)}. Backups include sessions, tags, tasks, goals and dates, not videos.</p>
+      <p class="sub">Version 7 (auto-update). ${esc(est)}. Backups include sessions, tags, tasks, goals and dates, not videos.</p>
       <div class="row" style="margin-top:12px"><button class="btn danger sm" data-act="wipe">Erase everything</button></div>
     </div>`;
 }
@@ -1582,7 +1582,12 @@ async function boot() {
   else if (navigator.permissions?.query) {
     try { const p = await navigator.permissions.query({ name: 'camera' }); if (p.state === 'granted') startCamera(); } catch {}
   }
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    // always look for a new version on open; when one takes over, reload once (unless you're mid-session)
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (reloaded || S.active) return; reloaded = true; location.reload(); });
+  }
   setInterval(() => { if (!S.active) paintToday(); }, 30000);
 }
 boot();
