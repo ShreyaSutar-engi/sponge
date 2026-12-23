@@ -81,8 +81,9 @@ const saveGoals = () => DB.put('kv', S.goals, 'goals');
 const taskById = id => S.tasks.find(t => t.id === id);
 
 // ---------- UI primitives ----------
-function toast(msg, ms = 2600) {
+function toast(msg, ms = 2600, act) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  if (act) { const b = document.createElement('button'); b.className = 'toast-act'; b.textContent = act.label; b.onclick = () => { t.hidden = true; act.fn(); }; t.appendChild(b); }
   clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, ms);
 }
 function ask(msg, yes = 'OK', danger = false) {
@@ -1101,7 +1102,7 @@ function renderWeek() {
           <span class="track"><span style="width:${(f * 100).toFixed(1)}%;background:${t.color}"></span></span></button>`; }).join('')
         + `<p class="sub">${Math.round(totalGoal ? totalDone / totalGoal * 100 : 0)}% of this week's goal hours done.</p>`
       : '<p class="sub" style="margin-top:0">No weekly goals yet.</p>'}
-      <button class="btn ghost sm" data-act="goals" style="margin-top:10px">Edit goals</button>
+      <div class="row" style="margin-top:10px"><button class="btn primary sm" data-act="addgoal">Add goal</button>${goalTags.length ? '<button class="btn ghost sm" data-act="goals">Edit goals</button>' : ''}</div>
     </div>
     ${upcoming.length ? `<div class="card"><h2>${cur ? 'Coming up' : 'Dates this week'}</h2><div class="upc">${upcoming.slice(0, 8).map(evRow).join('')}</div>
       ${upcoming.length > 8 ? `<button class="link" data-wmode-go="cal">${upcoming.length - 8} more in the calendar</button>` : ''}</div>` : ''}
@@ -1112,12 +1113,14 @@ function renderWeek() {
           <div class="task ${k.done ? 'done' : ''}" data-task="${k.id}">
             <input type="checkbox" class="check" ${k.done ? 'checked' : ''} aria-label="Done: ${esc(k.title)}">
             <button class="tt" data-edit-task>${esc(k.title)}</button>
+            <button class="xdel" data-del-task aria-label="Delete ${esc(k.title)}"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
             ${lm || k.week < wk || k.links?.length ? `<div class="meta">${k.week < wk ? `<span class="carried">from ${new Date(parseDay(k.week)).toLocaleDateString([], { month: 'short', day: 'numeric' })}</span>` : ''}${lm ? `<span class="logged">${dur(lm)} logged</span>` : ''}${(k.links || []).map(l => `<a class="lnk" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join('')}</div>` : ''}
           </div>`; }).join('')}
         ${datesIn.filter(e => evTag(e) === t.id).map(e => { const d = new Date(parseDay(e.date)); return `
           <div class="task ${e.done ? 'done' : ''}" data-evtask="${e.id}">
             <input type="checkbox" class="check" ${e.done ? 'checked' : ''} aria-label="Done: ${esc(e.title)}">
             <button class="tt" data-ev="${e.id}">${esc(e.title)}</button>
+            <button class="xdel" data-del-ev aria-label="Delete ${esc(e.title)}"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
             <div class="meta"><span class="${daysUntil(e.date) >= 0 && daysUntil(e.date) <= 3 && !e.done ? 'carried' : ''}">${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}${e.approx ? ' (approx)' : ''}</span></div>
           </div>`; }).join('')}
         ${t.id ? `<form class="addtask" data-addtask="${t.id}"><input type="text" placeholder="Add a task" aria-label="Add a task to ${esc(t.name)}"><button class="btn ghost sm">Add</button></form>` : ''}
@@ -1148,10 +1151,37 @@ function renderCal() {
 }
 function openGoals() {
   const sheet = openSheet(`<div class="sheet-head"><h2 id="sheetTitle">Weekly goals</h2><button class="link" data-close>Done</button></div>
-    <p class="sub" style="margin-top:0">Hours per week for each tag. Leave blank for no goal.</p>
+    <p class="sub" style="margin-top:0">Hours per week for each tag. Clear a number to remove that goal. Its tasks stay.</p>
     ${S.tags.map(t => `<div class="set"><label for="g_${t.id}"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${t.color};margin-right:8px"></span>${esc(t.name)}</label><input id="g_${t.id}" data-g="${t.id}" type="number" min="0" max="60" step="0.5" value="${S.goals[t.id] || ''}" style="width:90px" inputmode="decimal"></div>`).join('')}`);
   sheet.oninput = e => { const id = e.target.dataset.g; if (!id) return; const v = parseFloat(e.target.value); if (v > 0) S.goals[id] = v; else delete S.goals[id]; saveGoals(); };
   sheet.onclick = e => { if (e.target.closest('[data-close]')) { sheet.oninput = sheet.onclick = null; closeSheet(); renderWeek(); } };
+}
+function openAddGoal() {
+  const used = new Set(S.tags.map(t => t.color));
+  let color = PALETTE.find(c => !used.has(c)) || PALETTE[S.tags.length % PALETTE.length];
+  const sheet = openSheet(`<div class="sheet-head"><h2 id="sheetTitle">New goal</h2><button class="link" data-close>Cancel</button></div>
+    <label class="field"><span>What is it for?</span><input type="text" id="agName" list="agTags" placeholder="e.g. Calc 3, SAT, Piano" autocomplete="off"></label>
+    <datalist id="agTags">${S.tags.map(t => `<option value="${esc(t.name)}">`).join('')}</datalist>
+    <label class="field"><span>Hours per week</span><input type="number" id="agHours" min="0.5" max="60" step="0.5" value="3" inputmode="decimal"></label>
+    <div class="field"><span>Color</span><div class="swatches">${PALETTE.map(c => `<button class="swatch" data-c="${c}" style="--c:${c}" aria-label="Color ${c}" aria-pressed="${c === color}"></button>`).join('')}</div></div>
+    <p class="sub">If the name matches a tag you already have, the goal goes on that tag. Otherwise a new tag is made, with its own task list in the Week tab.</p>
+    <div class="sheet-foot"><span></span><button class="btn primary" data-act="save">Add goal</button></div>`);
+  setTimeout(() => $('#agName')?.focus(), 50);
+  sheet.onclick = async e => {
+    if (e.target.closest('[data-close]')) { sheet.onclick = null; closeSheet(); return; }
+    const sw = e.target.closest('[data-c]'); if (sw) { color = sw.dataset.c; $$('.swatch', sheet).forEach(b => b.setAttribute('aria-pressed', b.dataset.c === color)); return; }
+    if (e.target.closest('[data-act=save]')) {
+      const name = $('#agName').value.trim(), hrs = parseFloat($('#agHours').value);
+      if (!name) { toast('Give the goal a name'); return; }
+      if (!(hrs > 0)) { toast('Set the hours per week'); return; }
+      let t = S.tags.find(x => x.name.toLowerCase() === name.toLowerCase());
+      if (!t) { t = { id: uid(), name, color }; S.tags.push(t); await saveTags(); }
+      S.goals[t.id] = hrs; await saveGoals();
+      sheet.onclick = null; closeSheet(); renderWeek();
+      setTimeout(() => { const f = $(`[data-addtask="${t.id}"]`); f?.scrollIntoView({ behavior: 'smooth', block: 'center' }); $('input', f)?.focus({ preventScroll: true }); }, 80);
+      toast(`Goal added: ${hrs}h a week of ${t.name}`);
+    }
+  };
 }
 function openTask(id, newTag) {
   const t = id ? taskById(id) : { id: uid(), tag: newTag || S.tags[0]?.id, week: dayKey(weekRange()[0]), title: '', links: [], done: false };
@@ -1204,7 +1234,22 @@ function bindWeek() {
     const mo = e.target.closest('[data-mo]'); if (mo) { const d = new Date(parseDay(S.calMonth)); d.setMonth(d.getMonth() + +mo.dataset.mo); S.calMonth = dayKey(d.getTime()); S.calDay = null; renderCal(); return; }
     const day = e.target.closest('[data-day]'); if (day) { S.calDay = S.calDay === day.dataset.day ? null : day.dataset.day; renderCal(); return; }
     const go = e.target.closest('[data-wmode-go]'); if (go) { S.wmode = 'cal'; renderWeek(); return; }
+    if (e.target.closest('[data-act=addgoal]')) { openAddGoal(); return; }
     if (e.target.closest('[data-goal]') || e.target.closest('[data-act=goals]')) { openGoals(); return; }
+    const dt = e.target.closest('[data-del-task]');
+    if (dt) {
+      const id = dt.closest('[data-task]').dataset.task, i = S.tasks.findIndex(t => t.id === id); if (i < 0) return;
+      const [gone] = S.tasks.splice(i, 1); saveTasks(); renderWeek();
+      toast('Task deleted', 5000, { label: 'Undo', fn: () => { S.tasks.splice(i, 0, gone); saveTasks(); renderWeek(); } });
+      return;
+    }
+    const de = e.target.closest('[data-del-ev]');
+    if (de) {
+      const id = de.closest('[data-evtask]').dataset.evtask, i = S.events.findIndex(x => x.id === id); if (i < 0) return;
+      const [gone] = S.events.splice(i, 1); saveEvents(); renderWeek();
+      toast('Date deleted', 5000, { label: 'Undo', fn: () => { S.events.splice(i, 0, gone); saveEvents(); renderWeek(); } });
+      return;
+    }
     if (e.target.closest('[data-act=newcourse]')) { openTask(null); return; }
     if (e.target.closest('[data-act=newevent]')) { openEvent(null); return; }
     const ev = e.target.closest('[data-ev]'); if (ev) { openEvent(ev.dataset.ev); return; }
@@ -1266,7 +1311,7 @@ async function renderYou() {
       <h2>Your data</h2>
       <p class="privacy">Sponge has no account and no server. Sessions, tags and timelapses are stored only in this browser on this device. Clearing your browser data erases them, so export a backup now and then.</p>
       <div class="row"><button class="btn ghost sm" data-act="export">Export backup</button><label class="btn ghost sm" style="cursor:pointer">Import backup or plan<input type="file" accept=".json,application/json,text/plain,text/json" id="importFile" hidden></label></div>
-      <p class="sub">Version 4 (dates in to-do lists). ${esc(est)}. Backups include sessions, tags, tasks, goals and dates, not videos.</p>
+      <p class="sub">Version 5 (add goals, delete tasks). ${esc(est)}. Backups include sessions, tags, tasks, goals and dates, not videos.</p>
       <div class="row" style="margin-top:12px"><button class="btn danger sm" data-act="wipe">Erase everything</button></div>
     </div>`;
 }
